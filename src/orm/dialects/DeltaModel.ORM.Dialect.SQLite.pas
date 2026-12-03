@@ -104,8 +104,10 @@ end;
 function TSQLiteDDLDialect.ColumnTypeDDL(AField: TDeltaField;
   const AServerInfo: TDeltaServerInfo): string;
 begin
-  if (AField is TDFCurrencyNull) or (AField is TDFCurrencyRequired) or
-     (AField is TDFDoubleNull) or (AField is TDFDoubleRequired) then
+  if (AField is TDFCurrencyNull) or (AField is TDFCurrencyRequired) then
+    // Currency nao usa REAL (float): texto canonico preserva a escala decimal.
+    Result := 'TEXT'
+  else if (AField is TDFDoubleNull) or (AField is TDFDoubleRequired) then
     Result := 'REAL'
   else if (AField is TDFDateTimeNull) or (AField is TDFDateTimeRequired) then
     Result := 'DATETIME'
