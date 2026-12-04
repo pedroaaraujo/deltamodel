@@ -671,6 +671,10 @@ function DeltaFormatFloatFixed(const AValue: Double; AMaxDecimals: Integer = 8):
 { Formats a Currency using exact 64-bit scaled integer arithmetic without scientific notation }
 function DeltaFormatCurrencyFixed(const AValue: Currency): string;
 
+{ Representacao canonica de escala 4 (ex.: 1000.0000), usada na persistencia
+  textual e no binding de parametros; nunca passa por Double }
+function DeltaFormatCurrencyScale4(const AValue: Currency): string;
+
 implementation
 
 uses
@@ -1104,6 +1108,31 @@ begin
     Result := '-' + IntToStr(IntPart) + '.' + Copy(FracBuf, 1, FracLen)
   else
     Result := IntToStr(IntPart) + '.' + Copy(FracBuf, 1, FracLen);
+end;
+
+function DeltaFormatCurrencyScale4(const AValue: Currency): string;
+var
+  Scaled: Int64;
+  AbsVal, IntPart: QWord;
+  FracPart: Word;
+  FracStr: string;
+begin
+  Move(AValue, Scaled, SizeOf(Int64));
+  if Scaled < 0 then
+    AbsVal := QWord(not Scaled) + 1
+  else
+    AbsVal := QWord(Scaled);
+
+  IntPart := AbsVal div 10000;
+  FracPart := Word(AbsVal mod 10000);
+
+  FracStr := IntToStr(FracPart);
+  while Length(FracStr) < 4 do
+    FracStr := '0' + FracStr;
+
+  Result := IntToStr(IntPart) + '.' + FracStr;
+  if Scaled < 0 then
+    Result := '-' + Result;
 end;
 
 function DeltaFormatFloatFixed(const AValue: Double; AMaxDecimals: Integer = 8): string;
