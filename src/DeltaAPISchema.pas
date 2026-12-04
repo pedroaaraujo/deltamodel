@@ -25,6 +25,19 @@ implementation
 uses
   DeltaModel, DeltaModel.ApiDoc;
 
+type
+  { fpjson serializa floats com Str() (notacao cientifica para valores pequenos,
+    ex.: 1.0E-004). Esta subclasse emite o numero em decimal fixo, sem expoente. }
+  TJSONDecimalFixo = class(TJSONFloatNumber)
+  protected
+    function GetAsJSON: TJSONStringType; override;
+  end;
+
+function TJSONDecimalFixo.GetAsJSON: TJSONStringType;
+begin
+  Result := DeltaFormatFloatFixed(AsFloat, 4);
+end;
+
 { Emits the example with the JSON type declared for the field, so numbers and
   booleans are not rendered as strings (e.g. "example": 12.5, not "12.5"). }
 procedure AddDeltaFieldExample(ASchemaObj: TJSONObject; AField: TDeltaField);
@@ -246,7 +259,7 @@ begin
 
                   // Moeda tem escala 4 (DECIMAL(18,4)): passo minimo 0.0001 no contrato
                   if (NestedObj is TDFCurrencyNull) or (NestedObj is TDFCurrencyRequired) then
-                    SchemaObj.Add('multipleOf', TJSONFloatNumber.Create(0.0001));
+                    SchemaObj.Add('multipleOf', TJSONDecimalFixo.Create(0.0001));
 
                   // Add nullable for optional fields
                   if NestedObj is TDeltaFieldNullable then

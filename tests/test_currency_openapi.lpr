@@ -47,8 +47,15 @@ var
   Schema: TJSONObject;
   Prop: TJSONObject;
   Passo: Double;
+  Bruto: string;
 begin
-  Raiz := GetJSON(TItemMoeda.SwaggerSchemaObject(False));
+  Bruto := TItemMoeda.SwaggerSchemaObject(False);
+  Check(Pos('E-', UpperCase(Bruto)) = 0,
+    'texto do schema sem notacao cientifica');
+  Check(Pos('"multipleOf" : 0.0001', Bruto) > 0,
+    'texto do schema traz multipleOf em decimal fixo 0.0001');
+
+  Raiz := GetJSON(Bruto);
   try
     Schema := Raiz as TJSONObject;
 
