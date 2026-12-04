@@ -244,6 +244,10 @@ begin
                   if not SwaggerFmt.IsEmpty then
                     SchemaObj.Add('format', SwaggerFmt);
 
+                  // Moeda tem escala 4 (DECIMAL(18,4)): passo minimo 0.0001 no contrato
+                  if (NestedObj is TDFCurrencyNull) or (NestedObj is TDFCurrencyRequired) then
+                    SchemaObj.Add('multipleOf', TJSONFloatNumber.Create(0.0001));
+
                   // Add nullable for optional fields
                   if NestedObj is TDeltaFieldNullable then
                   begin
