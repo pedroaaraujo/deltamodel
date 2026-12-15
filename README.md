@@ -436,6 +436,7 @@ DeltaModel features an extensible, zero-DOM codec architecture managed by `TDelt
   - *Payload size*: Baseline standard.
   - *Characteristics*: Universal browser/SPA support, zero-DOM streaming, fixed-point float formatting (`ffFixed`) without scientific notation breaks.
   - *Ideal for*: Public web REST APIs and JavaScript clients.
+  - *Reading*: `FromJson` on models and lists uses the single-pass `TDeltaFastJsonParser`, including models that mix `TDF*`, primitives, nested objects and lists. It requires valid JSON (RFC 8259) and returns text and `\uXXXX` escapes in UTF-8.
 
 ### 3. Security Hardening (RFC 8949 Section 10 & BSON Anti-DoS)
 

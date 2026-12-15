@@ -119,6 +119,59 @@ type
   TFastProductList = specialize TGDeltaModelList<TFastProductModel>;
   TFastProductQuery = specialize TDeltaQuery<TFastProductModel>;
 
+  { Modelo misto: TDF*, primitivas fora do schema e objetos aninhados }
+  TMixedStatus = (msInactive, msActive);
+
+  TMixedAddress = class(TDeltaModel)
+  private
+    FCity: string;
+    FStateId: Integer;
+  published
+    property City: string read FCity write FCity;
+    property StateId: Integer read FStateId write FStateId;
+  end;
+
+  TMixedPlainObject = class(TPersistent)
+  private
+    FNote: string;
+  published
+    property Note: string read FNote write FNote;
+  end;
+
+  TMixedModel = class(TDeltaModel)
+  private
+    FNickname: TDFStringNull;
+    FBirth: TDFDateNull;
+    FCode: TDFIntNull;
+    FName: string;
+    FCompanyId: Integer;
+    FLimit: Double;
+    FActive: Boolean;
+    FStatus: TMixedStatus;
+    FAddress: TMixedAddress;
+    FContact: TMixedAddress;
+    FPlain: TMixedPlainObject;
+    FAddresses: TDeltaModelList;
+    FOwnList: TDeltaModelList;
+  public
+    procedure AfterConstruction; override;
+    procedure BeforeDestruction; override;
+  published
+    property Nickname: TDFStringNull read FNickname write FNickname;
+    property Birth: TDFDateNull read FBirth write FBirth;
+    property Code: TDFIntNull read FCode write FCode;
+    property Name: string read FName write FName;
+    property CompanyId: Integer read FCompanyId write FCompanyId;
+    property Limit: Double read FLimit write FLimit;
+    property Active: Boolean read FActive write FActive;
+    property Status: TMixedStatus read FStatus write FStatus;
+    property Address: TMixedAddress read FAddress;
+    property Contact: TMixedAddress read FContact write FContact;
+    property Plain: TMixedPlainObject read FPlain write FPlain;
+    property Addresses: TDeltaModelList read FAddresses write FAddresses;
+    property OwnList: TDeltaModelList read FOwnList;
+  end;
+
   { Model with Declarative Schema Validations }
   TValidatedCustomerModel = class(TDeltaModel)
   private
@@ -2640,6 +2693,184 @@ begin
   end;
 end;
 
+procedure TMixedModel.AfterConstruction;
+begin
+  inherited AfterConstruction;
+  FAddress := TMixedAddress.Create;
+  FAddresses := TDeltaModelList.Create;
+  FAddresses.DeltaModelClass := TMixedAddress;
+  FOwnList := TDeltaModelList.Create;
+  FOwnList.DeltaModelClass := TMixedAddress;
+end;
+
+procedure TMixedModel.BeforeDestruction;
+begin
+  FAddress.Free;
+  FContact.Free;
+  FPlain.Free;
+  FAddresses.Free;
+  FOwnList.Free;
+  inherited BeforeDestruction;
+end;
+
+procedure AssertJsonRejected(const AJson, AMsg: string);
+var
+  M: TMixedModel;
+  Rejected: Boolean;
+begin
+  Rejected := False;
+  M := TMixedModel.Create;
+  try
+    try
+      M.FromJson(AJson);
+    except
+      Rejected := True;
+    end;
+  finally
+    M.Free;
+  end;
+  AssertTrue(Rejected, AMsg);
+end;
+
+procedure CheckMixedModel(const M: TMixedModel; const AOrigin: string);
+begin
+  AssertEquals('Zé', M.Nickname.AsString, AOrigin + ': campo TDF');
+  AssertEquals('2026-12-15', FormatDateTime('yyyy-mm-dd', M.Birth.AsDateTime), AOrigin + ': data TDF');
+  AssertEqualsInt(7, M.Code.AsInteger, AOrigin + ': inteiro TDF');
+  AssertEquals('José da Silva', M.Name, AOrigin + ': string primitiva');
+  AssertEqualsInt(3, M.CompanyId, AOrigin + ': inteiro primitivo');
+  AssertTrue(Abs(M.Limit - 350) < 0.001, AOrigin + ': número inteiro em propriedade Double');
+  AssertTrue(M.Active, AOrigin + ': booleano primitivo');
+  AssertTrue(M.Status = msActive, AOrigin + ': enumeração pelo nome');
+  AssertEquals('Goiânia', M.Address.City, AOrigin + ': objeto sem setter');
+  AssertEqualsInt(52, M.Address.StateId, AOrigin + ': inteiro do objeto sem setter');
+  AssertTrue(M.Contact <> nil, AOrigin + ': objeto com setter é criado');
+  if M.Contact <> nil then
+    AssertEquals('Anápolis', M.Contact.City, AOrigin + ': objeto criado é preenchido');
+  AssertTrue(M.Plain <> nil, AOrigin + ': objeto comum é criado');
+  if M.Plain <> nil then
+    AssertEquals('obs', M.Plain.Note, AOrigin + ': objeto comum é preenchido');
+  AssertEqualsInt(2, M.Addresses.Count, AOrigin + ': lista com setter');
+  AssertEqualsInt(0, M.OwnList.Count, AOrigin + ': lista sem setter fica com o modelo');
+end;
+
+procedure TestFastJsonParserMixedModels;
+const
+  JSON_MIXED = '{"Nickname": "Zé", "Birth": "2026-12-15T10:20:30", "Code": 7, "Name": "José da Silva", ' +
+    '"CompanyId": 3, "Limit": 350, "Active": true, "Status": "msActive", ' +
+    '"Address": {"City": "Goiânia", "StateId": 52}, "Contact": {"City": "Anápolis"}, ' +
+    '"Plain": {"Note": "obs"}, "Addresses": [{"City": "A"}, {"City": "B"}], ' +
+    '"OwnList": [{"City": "C"}], "Unknown": {"x": [1, {"y": "}"}]}}';
+var
+  M: TMixedModel;
+  P: TFastProductModel;
+  L: TDeltaModelList;
+  Msg: string;
+begin
+  Suite('18.1 Fast JSON Parser: modelos mistos');
+
+  M := TMixedModel.Create;
+  try
+    M.FromJson(JSON_MIXED);
+    CheckMixedModel(M, 'FromJson');
+  finally
+    M.Free;
+  end;
+
+  M := TMixedModel.Create;
+  try
+    TDeltaFastJsonParser.DeserializeModel(M, JSON_MIXED);
+    CheckMixedModel(M, 'Leitor rápido');
+  finally
+    M.Free;
+  end;
+
+  M := TMixedModel.Create;
+  try
+    M.FromJson('{"companyid": "12", "Status": 1, "Code": "8", "Limit": 1.5}');
+    AssertEqualsInt(12, M.CompanyId, 'Inteiro recebido como texto');
+    AssertTrue(M.Status = msActive, 'Enumeração pelo ordinal');
+    AssertEqualsInt(8, M.Code.AsInteger, 'Inteiro TDF recebido como texto');
+    AssertTrue(Abs(M.Limit - 1.5) < 0.001, 'Decimal em propriedade Double');
+
+    M.FromJson('{"CompanyId": null, "Nickname": null, "Birth": null}');
+    AssertTrue(M.IsNull('CompanyId'), 'null marca a primitiva como nula');
+    AssertTrue(M.Nickname.IsNull, 'null limpa o campo TDF');
+    AssertTrue(M.Birth.IsNull, 'null limpa a data TDF');
+    M.FromJson('{"CompanyId": 4}');
+    AssertFalse(M.IsNull('CompanyId'), 'Valor novo remove a marca de nulo');
+
+    M.FromJson('{"Name": "Jos\u00e9 \ud83d\ude00 \u4e2d\n", "Nickname": "\u00C7a"}');
+    AssertEquals('José ' + #$F0#$9F#$98#$80 + ' ' + #$E4#$B8#$AD + #10, M.Name, 'Escapes unicode em primitiva');
+    AssertEquals('Ça', M.Nickname.AsString, 'Escape unicode em campo TDF');
+  finally
+    M.Free;
+  end;
+
+  P := TFastProductModel.Create;
+  try
+    P.FromJson('{"Price": 350, "Stock": "15", "Active": true}');
+    AssertTrue(Abs(P.Price - 350) < 0.001, 'Modelo com schema: número inteiro em Double');
+    AssertEqualsInt(15, P.Stock, 'Modelo com schema: inteiro recebido como texto');
+  finally
+    P.Free;
+  end;
+
+  Msg := '';
+  M := TMixedModel.Create;
+  try
+    try
+      M.FromJson('{"Nickname": {"x": 1}}');
+    except
+      on E: Exception do Msg := E.Message;
+    end;
+  finally
+    M.Free;
+  end;
+  AssertTrue(Pos('TMixedModel.Nickname', Msg) > 0, 'Erro de tipo informa a propriedade');
+
+  AssertJsonRejected('{"Name": "a" "CompanyId": 1}', 'Rejeita vírgula ausente');
+  AssertJsonRejected('{"Name": "a",}', 'Rejeita vírgula sobrando');
+  AssertJsonRejected('{"Name": "a"} x', 'Rejeita texto após o objeto');
+  AssertJsonRejected('{"Name": "a"', 'Rejeita objeto sem fechamento');
+  AssertJsonRejected('{"Unknown": [1, 2}, "Name": "a"}', 'Rejeita valor desconhecido malformado');
+  AssertJsonRejected('{"Name": "\u00zz"}', 'Rejeita escape unicode inválido');
+  AssertJsonRejected('{"Unknown": ' + StringOfChar('[', 100000), 'Rejeita aninhamento excessivo');
+
+  L := TDeltaModelList.Create;
+  try
+    L.DeltaModelClass := TMixedModel;
+    L.FromJson('[{"Name": "Jo\u00e3o", "Address": {"City": "X"}}, {"Name": "B"}]');
+    AssertEqualsInt(2, L.Count, 'Lista direta: quantidade');
+    AssertEquals('João', TMixedModel(L[0]).Name, 'Lista direta: escape unicode');
+    AssertEquals('X', TMixedModel(L[0]).Address.City, 'Lista direta: objeto aninhado');
+    AssertEqualsInt(2, L.total_records, 'Lista direta: total_records');
+    AssertEqualsInt(2, L.page_size, 'Lista direta: page_size');
+
+    L.FromJson('{"data": [{"Name": "C"}], "page": 3}');
+    AssertEqualsInt(1, L.Count, 'Envelope substitui os itens anteriores');
+    AssertEqualsInt(3, L.page, 'Envelope: page');
+    AssertEqualsInt(20, L.page_size, 'Envelope: page_size padrão');
+    AssertEqualsInt(1, L.total_records, 'Envelope: total_records pela quantidade');
+
+    L.FromJson('{"page": 4, "total_records": 50, "data": [{"Name": "D"}], "items": [{"Name": "E"}]}');
+    AssertEqualsInt(1, L.Count, 'Envelope: items prevalece sobre data');
+    AssertEquals('E', TMixedModel(L[0]).Name, 'Envelope: item veio de items');
+    AssertEqualsInt(4, L.page, 'Envelope: page mantido com data e items');
+    AssertEqualsInt(50, L.total_records, 'Envelope: total_records mantido com data e items');
+
+    Msg := '';
+    try
+      L.FromJson('"texto"');
+    except
+      on E: Exception do Msg := E.Message;
+    end;
+    AssertTrue(Msg <> '', 'Lista rejeita valor que não é array nem envelope');
+  finally
+    L.Free;
+  end;
+end;
+
 procedure TestLocalizationMessages;
 begin
   Suite('19. Unified i18n Localization Messages');
@@ -3464,6 +3695,7 @@ begin
     TestDeclarativeSchemaValidation;
     TestTransactionScopeRAII;
     TestFastJsonParser;
+    TestFastJsonParserMixedModels;
     TestLocalizationMessages;
     TestEagerLoadingAndStreaming;
     TestCodecArchitecture;

@@ -279,7 +279,7 @@ type
 implementation
 
 uses
-  DeltaModel.JsonStreamer, DeltaModel.Metadata, DeltaModel.Messages, DeltaModel.Domains;
+  DeltaModel.JsonStreamer, DeltaModel.JsonParser, DeltaModel.Metadata, DeltaModel.Messages, DeltaModel.Domains;
 
 var
   GDeltaModelRegisterSchemaProc: TDeltaModelRegisterSchemaProc = nil;
@@ -1315,74 +1315,13 @@ begin
 end;
 
 procedure TDeltaModelList.FromJson(JsonStr: string);
-var
-  JsonData: TJSONData;
-  Arr: TJSONArray;
-  Element: TJSONObject;
-  Obj: TDeltaModel;
-  I: Integer;
-  MetaObj, JObj: TJSONObject;
-  ItemsData: TJSONData;
 begin
   if FDeltaModelClass = nil then
   begin
     raise Exception.Create(DeltaModelClassNotAssigned);
   end;
 
-  JsonData := GetJSON(JsonStr);
-  try
-    Self.Records.Clear;
-    if JsonData is TJSONObject then
-    begin
-      JObj := TJSONObject(JsonData);
-
-      FPage := JObj.Get('page', 1);
-      FPageSize := JObj.Get('page_size', 20);
-      FTotalRecords := JObj.Get('total_records', Int64(0));
-      FTotalPages := JObj.Get('total_pages', 1);
-
-      Arr := nil;
-      ItemsData := JObj.Find('items');
-      if ItemsData = nil then
-        ItemsData := JObj.Find('data');
-      if (ItemsData <> nil) and (ItemsData is TJSONArray) then
-        Arr := TJSONArray(ItemsData);
-
-      if Assigned(Arr) then
-      begin
-        for I := 0 to Pred(Arr.Count) do
-        begin
-          Obj := FDeltaModelClass.Create;
-          Self.Add(Obj);
-          Element := Arr.Items[I] as TJSONObject;
-          DeserializeObj(Obj, Element);
-        end;
-        if (FTotalRecords = 0) and (Arr.Count > 0) then
-          FTotalRecords := Arr.Count;
-      end;
-    end
-    else if JsonData is TJSONArray then
-    begin
-      Arr := TJSONArray(JsonData);
-      FTotalRecords := Arr.Count;
-      FPage := 1;
-      FPageSize := Arr.Count;
-      if FPageSize < 1 then FPageSize := 20;
-      FTotalPages := 1;
-
-      for I := 0 to Pred(Arr.Count) do
-      begin
-        Obj := FDeltaModelClass.Create;
-        Self.Add(Obj);
-        Element := Arr.Items[I] as TJSONObject;
-        DeserializeObj(Obj, Element);
-      end;
-    end
-    else
-      raise Exception.CreateFmt('Expected a JSON Array or Paginated Object with items/data array, but got %s', [JsonData.ClassName]);
-  finally
-    JsonData.Free;
-  end;
+  TDeltaFastJsonParser.DeserializeList(Self, RawByteString(JsonStr));
 end;
 
 function TDeltaModelList.ToPaginatedJsonObj: TJSONObject;
