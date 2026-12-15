@@ -436,6 +436,7 @@ DeltaModel implementa una arquitectura extensible de códecs Zero-DOM gestionada
   - *Tamaño del payload*: Línea de base estándar.
   - *Características*: Compatibilidad universal en navegadores y SPAs, streaming Zero-DOM, números en coma fija decimal (`ffFixed`) sin notación científica.
   - *Ideal para*: APIs públicas REST y aplicaciones web JavaScript.
+  - *Lectura*: `FromJson` de modelos y listas usa el lector de una sola pasada `TDeltaFastJsonParser`, también en modelos que combinan `TDF*`, primitivas, objetos anidados y listas. Exige JSON válido (RFC 8259) y entrega textos y escapes `\uXXXX` en UTF-8.
 
 ### 3. Protecciones de Seguridad (RFC 8949 Sección 10 y BSON Anti-DoS)
 

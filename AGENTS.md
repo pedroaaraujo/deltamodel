@@ -60,6 +60,7 @@ O DeltaModel é um microframework moderno para Lazarus / Free Pascal projetado c
 | `DeltaModel.Fields.pas` | Tipos especializados `TDeltaField` (`TDFInt*`, `TDFString*`, `TDFCurrency*`, `TDFHasOne`, `TDFHasMany`, etc.). |
 | `DeltaModel.List.pas` | Contrato abstrato `TCustomDeltaModelList` para listas interoperáveis. |
 | `DeltaSerialization.pas` | Mecanismo de reflexão RTTI para serialização/desserialização JSON e CSV. |
+| `DeltaModel.JsonParser.pas` | Leitor JSON de passagem única usado por `FromJson`; converte tipos divergentes via `AssignJsonValue` (`DeltaSerialization`). |
 | `DeltaAPISchema.pas` | Gerador de schemas OpenAPI 3.0 / Swagger. |
 | `DeltaValidator.pas` | Motor de validação fluente (`TValidator`) com suporte a documentos e regras brasileiras. |
 | `src/orm/DeltaModel.ORM.Types.pas` | Tipos puros de execução SQL (`TComparisonOp`, `TJoinType`, `TDeltaServerInfo`, `TDeltaParam`, `TDeltaParams`). |

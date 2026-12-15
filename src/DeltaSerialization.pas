@@ -6,10 +6,14 @@ interface
 
 uses
   Classes, SysUtils, fpjson, jsonparser, TypInfo, Variants, fgl,
-  DeltaModel.Fields, DeltaModel.List;
+  DeltaModel.Fields, DeltaModel.List, DeltaModel.Metadata;
 
 procedure Deserialize(Obj: TObject; JsonString: string);
 procedure DeserializeObj(Obj: TObject; JsonData: TJSONObject);
+{ Regras compartilhadas entre DeserializeObj e TDeltaFastJsonParser }
+function CanDeserializeProp(Obj: TObject; PropItem: PDeltaPropItem): Boolean;
+function EnsureObjectProp(Obj: TObject; PropItem: PDeltaPropItem): TObject;
+procedure AssignJsonValue(Obj: TObject; PropItem: PDeltaPropItem; PropValue: TJSONData);
 function Serialize(Obj: TObject): RawByteString;
 function SerializeToJsonObj(Obj: TObject): TJSONObject;
 
@@ -21,7 +25,7 @@ procedure CopyObject(AFrom, ATo: TObject);
 implementation
 
 uses
-  DeltaModel, DeltaModel.Metadata, DeltaModel.JsonParser, DeltaModel.JsonStreamer;
+  DeltaModel, DeltaModel.JsonParser, DeltaModel.JsonStreamer;
 
 type
   { TDeltaJSONFloat }
@@ -46,56 +50,178 @@ begin
     Result := AClass.Create;
 end;
 
-function CanUseFastJsonParser(Obj: TObject; const JsonString: string): Boolean;
-var
-  Meta: TModelMetadata;
-  ClassProps: TRTTIClassInfo;
-  I: Integer;
-begin
-  if not (Obj is TDeltaModel) then
-    Exit(False);
-  if Pos('\u', JsonString) > 0 then
-    Exit(False);
-
-  Meta := TRTTICache.GetModelMetadata(Obj.ClassType);
-  if (Meta = nil) or (Meta.FieldCount = 0) then
-    Exit(False);
-
-  ClassProps := TRTTICache.GetClassProps(Obj.ClassType);
-  if ClassProps.PropCount <> Meta.FieldCount then
-  begin
-    for I := 0 to ClassProps.PropCount - 1 do
-      if ClassProps.Props[I].HasSetProc and ClassProps.Props[I].IsClass and
-         (not ClassProps.Props[I].IsDeltaField) then
-        Exit(False);
-  end;
-
-  for I := 0 to Meta.FieldCount - 1 do
-    if not (Meta.Fields[I].FieldKind in [dfkInteger, dfkFloat, dfkString, dfkBoolean]) then
-      Exit(False);
-
-  Result := True;
-end;
-
 procedure Deserialize(Obj: TObject; JsonString: string);
 var
   RawData: TJSONData;
 begin
-  if JsonString.Trim.IsEmpty then
+  if (Obj = nil) or JsonString.Trim.IsEmpty then
     Exit;
 
-  if CanUseFastJsonParser(Obj, JsonString) then
+  if JsonString.TrimLeft.StartsWith('{') then
   begin
-    TDeltaFastJsonParser.DeserializeModel(TDeltaModel(Obj), RawByteString(JsonString));
+    TDeltaFastJsonParser.DeserializeObject(Obj, RawByteString(JsonString));
     Exit;
   end;
 
+  // Conteúdo que não é objeto: só valida a sintaxe, não há o que atribuir.
   RawData := GetJSON(JsonString, False);
-  try
-    if RawData is TJSONObject then
-      DeserializeObj(Obj, TJSONObject(RawData));
-  finally
-    RawData.Free;
+  RawData.Free;
+end;
+
+function CanDeserializeProp(Obj: TObject; PropItem: PDeltaPropItem): Boolean;
+begin
+  if PropItem^.HasSetProc then
+    Exit(True);
+  if (not PropItem^.IsClass) or (not PropItem^.HasGetProc) then
+    Exit(False);
+  if PropItem^.IsDeltaField then
+    Exit(True);
+  // Objeto sem setter: preenche a instância que o modelo já criou.
+  // Lista sem setter continua sob responsabilidade do próprio modelo.
+  Result := (not PropItem^.IsDeltaModelList) and
+    (GetObjectProp(Obj, PropItem^.PropInfo) <> nil);
+end;
+
+function EnsureObjectProp(Obj: TObject; PropItem: PDeltaPropItem): TObject;
+begin
+  Result := GetObjectProp(Obj, PropItem^.PropInfo);
+  if Result = nil then
+  begin
+    Result := CreateModelInstance(PropItem^.ClassType);
+    SetObjectProp(Obj, PropItem^.PropInfo, Result);
+  end;
+end;
+
+procedure AssignJsonValue(Obj: TObject; PropItem: PDeltaPropItem; PropValue: TJSONData);
+var
+  PropInfo: PPropInfo;
+  PropType: PTypeInfo;
+  K: Integer;
+  ChildObj, PropObj: TObject;
+  PropName: string;
+begin
+  PropInfo := PropItem^.PropInfo;
+  PropName := PropItem^.Name;
+
+  if (PropValue.JSONType = jtNull) and not (PropInfo^.PropType^.Kind = tkClass) then
+  begin
+    if Obj is TDeltaModel then
+      TDeltaModel(Obj).SetNull(PropItem^.Index);
+    Exit;
+  end
+  else if (Obj is TDeltaModel) and not (PropInfo^.PropType^.Kind = tkClass) then
+  begin
+    TDeltaModel(Obj).ClearNull(PropItem^.Index);
+  end;
+
+  PropType := PropInfo^.PropType;
+  case PropType^.Kind of
+    tkString, tkWString, tkLString, tkAString, tkChar, tkWChar, tkUnicodeString:
+    begin
+      SetStrProp(Obj, PropInfo, PropValue.AsString);
+    end;
+
+    tkInteger, tkInt64:
+      SetOrdProp(Obj, PropInfo, PropValue.AsInt64);
+
+    tkBool:
+      SetOrdProp(Obj, PropInfo, Ord(PropValue.AsBoolean));
+
+    tkEnumeration:
+    begin
+      if PropValue.JSONType = jtString then
+        SetOrdProp(Obj, PropInfo, GetEnumValue(PropType, PropValue.AsString))
+      else
+        SetOrdProp(Obj, PropInfo, PropValue.AsInteger);
+    end;
+
+    tkFloat:
+      SetFloatProp(Obj, PropInfo, PropValue.AsFloat);
+
+    tkVariant:
+      SetVariantProp(Obj, PropInfo, PropValue.Value);
+
+    tkClass:
+    begin
+      PropObj := GetObjectProp(Obj, PropInfo);
+
+      if (PropObj is TDeltaField) then
+      begin
+        try
+          if not (PropObj as TDeltaField).Visible then
+            Exit;
+
+          if (PropObj is TDFHasOne) then
+          begin
+            if (PropValue.JSONType = jtNull) then
+              (PropObj as TDFHasOne).Clear
+            else if (PropValue is TJSONObject) then
+            begin
+              if (PropObj as TDFHasOne).Model = nil then
+              begin
+                if (PropObj as TDFHasOne).RelationClass <> nil then
+                  (PropObj as TDFHasOne).Model := CreateModelInstance((PropObj as TDFHasOne).RelationClass);
+              end;
+              if Assigned((PropObj as TDFHasOne).Model) then
+                DeserializeObj((PropObj as TDFHasOne).Model, TJSONObject(PropValue));
+            end;
+          end
+          else if (PropObj is TDFHasMany) then
+          begin
+            (PropObj as TDFHasMany).Clear;
+            if (PropValue is TJSONArray) and ((PropObj as TDFHasMany).RelationClass <> nil) then
+            begin
+              for K := 0 to TJSONArray(PropValue).Count - 1 do
+              begin
+                ChildObj := CreateModelInstance((PropObj as TDFHasMany).RelationClass);
+                if TJSONArray(PropValue)[K] is TJSONObject then
+                  DeserializeObj(ChildObj, TJSONObject(TJSONArray(PropValue)[K]));
+                (PropObj as TDFHasMany).Add(ChildObj);
+              end;
+            end;
+          end
+          else if (PropObj is TDFDateRequired) or (PropObj is TDFDateNull) or
+             (PropObj is TDFTimeRequired) or (PropObj is TDFTimeNull) or
+             (PropObj is TDFDateTimeRequired) or (PropObj is TDFDateTimeNull) then
+          begin
+            if (PropValue.JSONType = jtNull) then
+              (PropObj as TDeltaField).Clear
+            else
+              DateTimeToField((PropObj as TDeltaField), PropValue.AsString);
+          end
+          else
+          begin
+            case PropValue.JSONType of
+              jtNumber:
+                begin
+                  if (PropObj is TDFIntNull) or (PropObj is TDFIntRequired) or
+                     (PropObj is TDFInt64Null) or (PropObj is TDFInt64Required) then
+                    (PropObj as TDeltaField).Value := PropValue.AsInt64
+                  else
+                    (PropObj as TDeltaField).Value := PropValue.AsFloat;
+                end;
+              jtString:  (PropObj as TDeltaField).Value := PropValue.AsString;
+              jtBoolean: (PropObj as TDeltaField).Value := PropValue.AsBoolean;
+              jtNull:    (PropObj as TDeltaField).Value := Null;
+            else
+              raise Exception.Create('Incompatible type');
+            end;
+          end;
+        except
+          on E: Exception do
+            raise Exception.CreateFmt('Invalid value for "%s.%s". %s', [Obj.ClassName, PropName, E.Message]);
+        end;
+      end
+      else
+      begin
+        PropObj := EnsureObjectProp(Obj, PropItem);
+
+        if PropObj is TCustomDeltaModelList then
+          TCustomDeltaModelList(PropObj).FromJson(PropValue.AsJSON)
+        else if PropValue is TJSONObject then
+          DeserializeObj(PropObj, TJSONObject(PropValue));
+      end;
+    end;
   end;
 end;
 
@@ -103,13 +229,8 @@ procedure DeserializeObj(Obj: TObject; JsonData: TJSONObject);
 var
   ClassInfo: TRTTIClassInfo;
   PropItem: PDeltaPropItem;
-  PropInfo: PPropInfo;
-  PropType: PTypeInfo;
-  I, K: Integer;
-  ChildObj: TObject;
   PropValue: TJSONData;
-  PropObj: TObject;
-  PropName, ValueStr: string;
+  I: Integer;
 begin
   if (Obj = nil) or (JsonData = nil) then Exit;
 
@@ -117,147 +238,13 @@ begin
   for I := 0 to ClassInfo.PropCount - 1 do
   begin
     PropItem := @ClassInfo.Props[I];
-    if not PropItem^.HasSetProc then Continue;
+    if not CanDeserializeProp(Obj, PropItem) then Continue;
 
-    PropInfo := PropItem^.PropInfo;
-    PropName := PropItem^.Name;
-
-    if not JsonData.Find(PropName, PropValue) then
-    begin
-      if not JsonData.Find(LowerCase(PropName), PropValue) then
-          Continue;
-    end;
-
-    if (PropValue.JSONType = jtNull) and not (PropInfo^.PropType^.Kind = tkClass) then
-    begin
-      if Obj is TDeltaModel then
-        TDeltaModel(Obj).SetNull(PropItem^.Index);
-      Continue;
-    end
-    else if (Obj is TDeltaModel) and not (PropInfo^.PropType^.Kind = tkClass) then
-    begin
-      TDeltaModel(Obj).ClearNull(PropItem^.Index);
-    end;
-
-    PropType := PropInfo^.PropType;
-      case PropType^.Kind of
-        tkString, tkWString, tkLString, tkAString, tkChar, tkWChar, tkUnicodeString:
-        begin
-          SetStrProp(Obj, PropInfo, PropValue.AsString);
-        end;
-
-        tkInteger, tkInt64:
-          SetOrdProp(Obj, PropInfo, PropValue.AsInt64);
-
-        tkBool:
-          SetOrdProp(Obj, PropInfo, Ord(PropValue.AsBoolean));
-
-        tkEnumeration:
-        begin
-          if PropValue.JSONType = jtString then
-            SetOrdProp(Obj, PropInfo, GetEnumValue(PropType, PropValue.AsString))
-          else
-            SetOrdProp(Obj, PropInfo, PropValue.AsInteger);
-        end;
-
-        tkFloat:
-          SetFloatProp(Obj, PropInfo, PropValue.AsFloat);
-
-        tkVariant:
-          SetVariantProp(Obj, PropInfo, PropValue.Value);
-
-        tkClass:
-        begin
-          PropObj := GetObjectProp(Obj, PropInfo);
-
-          if (PropObj is TDeltaField) then
-          begin
-            try
-              if not (PropObj as TDeltaField).Visible then
-                Continue;
-
-              if (PropObj is TDFHasOne) then
-              begin
-                if (PropValue.JSONType = jtNull) then
-                  (PropObj as TDFHasOne).Clear
-                else if (PropValue is TJSONObject) then
-                begin
-                  if (PropObj as TDFHasOne).Model = nil then
-                  begin
-                    if (PropObj as TDFHasOne).RelationClass <> nil then
-                      (PropObj as TDFHasOne).Model := CreateModelInstance((PropObj as TDFHasOne).RelationClass);
-                  end;
-                  if Assigned((PropObj as TDFHasOne).Model) then
-                    DeserializeObj((PropObj as TDFHasOne).Model, TJSONObject(PropValue));
-                end;
-              end
-              else if (PropObj is TDFHasMany) then
-              begin
-                (PropObj as TDFHasMany).Clear;
-                if (PropValue is TJSONArray) and ((PropObj as TDFHasMany).RelationClass <> nil) then
-                begin
-                  for K := 0 to TJSONArray(PropValue).Count - 1 do
-                  begin
-                    ChildObj := CreateModelInstance((PropObj as TDFHasMany).RelationClass);
-                    if TJSONArray(PropValue)[K] is TJSONObject then
-                      DeserializeObj(ChildObj, TJSONObject(TJSONArray(PropValue)[K]));
-                    (PropObj as TDFHasMany).Add(ChildObj);
-                  end;
-                end;
-              end
-              else if (PropObj is TDFDateRequired) or (PropObj is TDFDateNull) or
-                 (PropObj is TDFTimeRequired) or (PropObj is TDFTimeNull) or
-                 (PropObj is TDFDateTimeRequired) or (PropObj is TDFDateTimeNull) then
-              begin
-                if (PropValue.JSONType = jtNull) then
-                  (PropObj as TDeltaField).Clear
-                else
-                  DateTimeToField((PropObj as TDeltaField), PropValue.AsString);
-              end
-              else
-              begin
-                case PropValue.JSONType of
-                  jtNumber:
-                    begin
-                      if (PropObj is TDFIntNull) or (PropObj is TDFIntRequired) or
-                         (PropObj is TDFInt64Null) or (PropObj is TDFInt64Required) then
-                        (PropObj as TDeltaField).Value := PropValue.AsInt64
-                      else
-                        (PropObj as TDeltaField).Value := PropValue.AsFloat;
-                    end;
-                  jtString:  (PropObj as TDeltaField).Value := PropValue.AsString;
-                  jtBoolean: (PropObj as TDeltaField).Value := PropValue.AsBoolean;
-                  jtNull:    (PropObj as TDeltaField).Value := Null;
-                else
-                  raise Exception.Create('Incompatible type');
-                end;
-              end;
-            except
-              on E: Exception do
-                raise Exception.CreateFmt('Invalid value for "%s.%s". %s', [Obj.ClassName, PropName, E.Message]);
-            end;
-          end
-          else if Assigned(PropObj) then
-          begin
-            if PropObj is TCustomDeltaModelList then
-              TCustomDeltaModelList(PropObj).FromJson(PropValue.AsJSON)
-            else if PropValue is TJSONObject then
-              DeserializeObj(PropObj, TJSONObject(PropValue));
-          end
-          else
-          begin
-            PropObj := GetTypeData(PropInfo^.PropType)^.ClassType.Create;
-            SetObjectProp(Obj, PropInfo, PropObj);
-
-            if PropObj is TCustomDeltaModelList then
-              TCustomDeltaModelList(PropObj).FromJson(PropValue.AsJSON)
-            else if PropValue is TJSONObject then
-              DeserializeObj(PropObj, TJSONObject(PropValue));
-          end;
-        end;
-      end;
-    end;
+    if JsonData.Find(PropItem^.Name, PropValue) or
+       JsonData.Find(LowerCase(PropItem^.Name), PropValue) then
+      AssignJsonValue(Obj, PropItem, PropValue);
   end;
+end;
 
 function Serialize(Obj: TObject): RawByteString;
 var
