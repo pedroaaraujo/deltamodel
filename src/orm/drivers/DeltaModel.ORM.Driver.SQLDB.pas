@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Variants, DB, SQLDB,
-  DatabaseURLParser, DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces,
+  DatabaseURLParser, DeltaModel.Fields, DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces,
   DeltaModel.ORM.Connection, DeltaModel.ORM.Registry;
 
 type
@@ -310,7 +310,12 @@ begin
     case Src.ParamType of
       dptInteger:  Dst.AsInteger := Src.AsInteger;
       dptLargeInt: Dst.AsLargeInt := Src.AsLargeInt;
-      dptFloat:    Dst.AsFloat := Src.AsFloat;
+      dptFloat:
+        if VarType(Src.Value) = varCurrency then
+          // Currency vai como texto canonico de escala 4: Double perde casas
+          Dst.AsString := DeltaFormatCurrencyScale4(Currency(Src.Value))
+        else
+          Dst.AsFloat := Src.AsFloat;
       dptBoolean:  Dst.AsBoolean := Src.AsBoolean;
       dptDateTime: Dst.AsDateTime := Src.AsDateTime;
       dptMemo:
