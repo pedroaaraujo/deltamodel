@@ -29,7 +29,7 @@ type
     procedure EnterContainer;
     function NextItem(AClose: AnsiChar): Boolean;
     function ReadHex4(out ACode: Cardinal): Boolean;
-    function ReadUnicodeEscape(out AStr: string): Boolean;
+    function ReadUnicodeEscape(var ADest: PAnsiChar): Boolean;
     function ReadString(out AStr: string): Boolean;
     function ReadNumber(out AIsFloat: Boolean; out AIntVal: Int64; out AFloatVal: Double): Boolean;
     function ReadBoolean(out AVal: Boolean): Boolean;
@@ -132,13 +132,13 @@ begin
   Result := True;
 end;
 
-{ Converte '\uXXXX' (e pares substitutos) em UTF-8, a codificação do próprio JSON. }
-function TDeltaFastJsonParser.ReadUnicodeEscape(out AStr: string): Boolean;
+{ Converte '\uXXXX' (e pares substitutos) em UTF-8, a codificação do próprio JSON.
+  Grava em ADest, que avança. O UTF-8 nunca é maior que o escape que substitui. }
+function TDeltaFastJsonParser.ReadUnicodeEscape(var ADest: PAnsiChar): Boolean;
 var
   Code, Low: Cardinal;
   Saved: PAnsiChar;
 begin
-  AStr := '';
   if not ReadHex4(Code) then
     Exit(False);
 
@@ -158,22 +158,40 @@ begin
     Code := $FFFD; // substituto sem par
 
   if Code < $80 then
-    AStr := Chr(Code)
+  begin
+    ADest[0] := AnsiChar(Code);
+    Inc(ADest);
+  end
   else if Code < $800 then
-    AStr := Chr($C0 or (Code shr 6)) + Chr($80 or (Code and $3F))
+  begin
+    ADest[0] := AnsiChar($C0 or (Code shr 6));
+    ADest[1] := AnsiChar($80 or (Code and $3F));
+    Inc(ADest, 2);
+  end
   else if Code < $10000 then
-    AStr := Chr($E0 or (Code shr 12)) + Chr($80 or ((Code shr 6) and $3F)) +
-      Chr($80 or (Code and $3F))
+  begin
+    ADest[0] := AnsiChar($E0 or (Code shr 12));
+    ADest[1] := AnsiChar($80 or ((Code shr 6) and $3F));
+    ADest[2] := AnsiChar($80 or (Code and $3F));
+    Inc(ADest, 3);
+  end
   else
-    AStr := Chr($F0 or (Code shr 18)) + Chr($80 or ((Code shr 12) and $3F)) +
-      Chr($80 or ((Code shr 6) and $3F)) + Chr($80 or (Code and $3F));
+  begin
+    ADest[0] := AnsiChar($F0 or (Code shr 18));
+    ADest[1] := AnsiChar($80 or ((Code shr 12) and $3F));
+    ADest[2] := AnsiChar($80 or ((Code shr 6) and $3F));
+    ADest[3] := AnsiChar($80 or (Code and $3F));
+    Inc(ADest, 4);
+  end;
   Result := True;
 end;
 
+{ Localiza o fim do texto e aloca o resultado uma única vez: sem escapes, é uma
+  cópia direta; com escapes, o texto final nunca passa do tamanho original. }
 function TDeltaFastJsonParser.ReadString(out AStr: string): Boolean;
 var
-  StartP: PAnsiChar;
-  Res, Chunk: string;
+  StartP, CloseP, FirstEscape, Dest: PAnsiChar;
+  L: SizeInt;
 begin
   AStr := '';
   if (FPtr >= FEnd) or (FPtr^ <> '"') then
@@ -181,61 +199,72 @@ begin
 
   Inc(FPtr); // pula aspas de abertura
   StartP := FPtr;
-  Res := '';
-
-  while (FPtr < FEnd) and (FPtr^ <> '"') do
+  FirstEscape := nil;
+  CloseP := StartP;
+  while (CloseP < FEnd) and (CloseP^ <> '"') do
   begin
-    if FPtr^ = '\' then
+    if CloseP^ = '\' then
     begin
-      if FPtr > StartP then
-      begin
-        SetString(Chunk, StartP, FPtr - StartP);
-        Res := Res + Chunk;
-      end;
+      if FirstEscape = nil then
+        FirstEscape := CloseP;
+      Inc(CloseP); // o caractere escapado não encerra o texto
+    end;
+    Inc(CloseP);
+  end;
+  if CloseP >= FEnd then
+    Exit(False);
+
+  if FirstEscape = nil then
+  begin
+    SetString(AStr, StartP, CloseP - StartP);
+    FPtr := CloseP + 1; // consome aspas de fechamento
+    Exit(True);
+  end;
+
+  SetLength(AStr, CloseP - StartP);
+  Dest := PAnsiChar(AStr);
+  L := FirstEscape - StartP;
+  if L > 0 then
+  begin
+    Move(StartP^, Dest^, L);
+    Inc(Dest, L);
+  end;
+  FPtr := FirstEscape;
+
+  while FPtr < CloseP do
+  begin
+    if FPtr^ <> '\' then
+    begin
+      Dest^ := FPtr^;
+      Inc(Dest);
       Inc(FPtr);
-      if FPtr >= FEnd then
+      Continue;
+    end;
+    Inc(FPtr);
+    if FPtr^ = 'u' then
+    begin
+      if not ReadUnicodeEscape(Dest) then
         Exit(False);
+    end
+    else
+    begin
       case FPtr^ of
-        '"': Res := Res + '"';
-        '\': Res := Res + '\';
-        '/': Res := Res + '/';
-        'b': Res := Res + #8;
-        'f': Res := Res + #12;
-        'n': Res := Res + #10;
-        'r': Res := Res + #13;
-        't': Res := Res + #9;
-        'u':
-        begin
-          if not ReadUnicodeEscape(Chunk) then
-            Exit(False);
-          Res := Res + Chunk;
-        end;
+        '"', '\', '/': Dest^ := FPtr^;
+        'b': Dest^ := #8;
+        'f': Dest^ := #12;
+        'n': Dest^ := #10;
+        'r': Dest^ := #13;
+        't': Dest^ := #9;
       else
         Exit(False);
       end;
-      Inc(FPtr);
-      StartP := FPtr;
-    end
-    else
-      Inc(FPtr);
-  end;
-
-  if (FPtr >= FEnd) or (FPtr^ <> '"') then
-    Exit(False);
-
-  if Res = '' then
-    SetString(AStr, StartP, FPtr - StartP)
-  else
-  begin
-    if FPtr > StartP then
-    begin
-      SetString(Chunk, StartP, FPtr - StartP);
-      Res := Res + Chunk;
+      Inc(Dest);
     end;
-    AStr := Res;
+    Inc(FPtr);
   end;
 
-  Inc(FPtr); // consome aspas de fechamento
+  SetLength(AStr, Dest - PAnsiChar(AStr));
+  FPtr := CloseP + 1; // consome aspas de fechamento
   Result := True;
 end;
 
