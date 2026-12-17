@@ -107,31 +107,52 @@ begin
   Inc(FLen, L);
 end;
 
+{ Copia de uma vez os trechos sem escape, em vez de caractere a caractere. }
 procedure TDeltaFastJsonStreamer.AppendString(const S: string);
 var
-  I, L: Integer;
-  C: Char;
+  I, L, RunStart: Integer;
+
+  procedure FlushRun;
+  var
+    N: Integer;
+  begin
+    N := I - RunStart;
+    if N > 0 then
+    begin
+      if FLen + N > FCapacity then
+        EnsureCapacity(N);
+      Move(S[RunStart], FBuffer[FLen + 1], N);
+      Inc(FLen, N);
+    end;
+    RunStart := I + 1;
+  end;
+
 begin
   L := Length(S);
   EnsureCapacity(L + 8);
   AppendChar('"');
-  for I := 1 to L do
+  RunStart := 1;
+  I := 1;
+  while I <= L do
   begin
-    C := S[I];
-    case C of
-      '"':  AppendRaw('\"');
-      '\':  AppendRaw('\\');
-      #8:   AppendRaw('\b');
-      #9:   AppendRaw('\t');
-      #10:  AppendRaw('\n');
-      #12:  AppendRaw('\f');
-      #13:  AppendRaw('\r');
-      #0..#7, #11, #14..#31:
-        AppendRaw('\u' + IntToHex(Ord(C), 4));
-    else
-      AppendChar(C);
+    if S[I] in [#0..#31, '"', '\'] then
+    begin
+      FlushRun;
+      case S[I] of
+        '"':  AppendRaw('\"');
+        '\':  AppendRaw('\\');
+        #8:   AppendRaw('\b');
+        #9:   AppendRaw('\t');
+        #10:  AppendRaw('\n');
+        #12:  AppendRaw('\f');
+        #13:  AppendRaw('\r');
+      else
+        AppendRaw('\u' + IntToHex(Ord(S[I]), 4));
+      end;
     end;
+    Inc(I);
   end;
+  FlushRun;
   AppendChar('"');
 end;
 
