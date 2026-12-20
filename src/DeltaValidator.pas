@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, fgl, Variants, RegExpr, fpjson,
-  DeltaModelMessages;
+  DeltaModel.Messages, DeltaModelMessages;
 
 type
   EDeltaValidation = class(Exception);
@@ -418,7 +418,7 @@ function TValidatorItemNotEmpty.Validate(Value: Variant): TValid;
 begin
   Result.OK := not VarIsEmpty(Value) and (VarToStr(Value) <> '');
   if not Result.OK then
-    Result.Message := ValueCannotBeEmpty;
+    Result.Message := MsgValueCannotBeEmpty;
 end;
 
 function UTF8CharLength(const S: string): Integer;
@@ -452,7 +452,7 @@ begin
 
   Result.OK := ActualLenght >= FMinLength;
   if not Result.OK then
-    Result.Message := Format(MinimumLenght, [FMinLength]);
+    Result.Message := MsgMinLength(FMinLength);
 end;
 
 constructor TValidatorItemMaxLength.Create(MaxLength: Integer);
@@ -470,7 +470,7 @@ begin
 
   Result.OK := ActualLenght <= FMaxLength;
   if not Result.OK then
-    Result.Message := Format(MaximumLenght, [FMaxLength]);
+    Result.Message := MsgMaxLength(FMaxLength);
 end;
 
 constructor TValidatorItemRegex.Create(Pattern: string);
@@ -579,7 +579,7 @@ function TValidatorEmail.Validate(Value: Variant): TValid;
 begin
   Result.OK := IsValidEmail(VarToStr(Value));
   if not Result.OK then
-    Result.Message := InvalidEmail;
+    Result.Message := MsgInvalidEmail;
 end;
 
 { TValidatorItemUrl }
@@ -594,7 +594,7 @@ begin
   try
     Result.OK := Regex.Exec(VarToStr(Value));
     if not Result.OK then
-      Result.Message := InvalidUrl;
+      Result.Message := MsgInvalidUrl;
   finally
     Regex.Free;
   end;
@@ -609,7 +609,7 @@ begin
   Digits := OnlyDigits(VarToStr(Value));
   Result.OK := ValidateCPFDigits(Digits);
   if not Result.OK then
-    Result.Message := InvalidCPF;
+    Result.Message := MsgInvalidCPF;
 end;
 
 { TValidatorItemCNPJ }
@@ -618,7 +618,7 @@ function TValidatorItemCNPJ.Validate(Value: Variant): TValid;
 begin
   Result.OK := IsValidCnpj(VarToStr(Value));
   if not Result.OK then
-    Result.Message := InvalidCNPJ;
+    Result.Message := MsgInvalidCNPJ;
 end;
 
 { Numeric Validations }
@@ -632,7 +632,7 @@ function TValidatorItemMinValue.Validate(Value: Variant): TValid;
 begin
   Result.OK := Value >= FMinValue;
   if not Result.OK then
-    Result.Message := Format(MinimumAllowedValue, [FMinValue]);
+    Result.Message := MsgMinValue(FMinValue);
 end;
 
 constructor TValidatorItemGreaterThanZero.Create;
@@ -644,7 +644,7 @@ function TValidatorItemGreaterThanZero.Validate(Value: Variant): TValid;
 begin
   Result.OK := Value > 0;
   if not Result.OK then
-    Result.Message := ValueMustBeGreaterThanZero;
+    Result.Message := MsgValueMustBeGreaterThanZero;
 end;
 
 constructor TValidatorItemMaxValue.Create(MaxValue: Double);
@@ -656,7 +656,7 @@ function TValidatorItemMaxValue.Validate(Value: Variant): TValid;
 begin
   Result.OK := Value <= FMaxValue;
   if not Result.OK then
-    Result.Message := Format(MaximumAllowedValue, [FMaxValue]);
+    Result.Message := MsgMaxValue(FMaxValue);
 end;
 
 { TValidatorItemBetween }
@@ -671,7 +671,7 @@ function TValidatorItemBetween.Validate(Value: Variant): TValid;
 begin
   Result.OK := (Value >= FMin) and (Value <= FMax);
   if not Result.OK then
-    Result.Message := Format(AllowedRange, [FloatToStr(FMin), FloatToStr(FMax)]);
+    Result.Message := MsgAllowedRange(FloatToStr(FMin), FloatToStr(FMax));
 end;
 
 constructor TValidatorItemPeriod.Create(StartDate, EndDate: TDateTime);

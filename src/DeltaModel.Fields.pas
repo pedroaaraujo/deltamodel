@@ -5,7 +5,7 @@ unit DeltaModel.Fields;
 interface
 
 uses
-  Classes, SysUtils, DateUtils, Variants, Math, fgl, DeltaModelMessages;
+  Classes, SysUtils, DateUtils, Variants, Math, fgl, DeltaModelMessages, DeltaModel.DateISO;
 
 type
   TDBOption = (dboPrimaryKey, dboUpdate, dboAutoInc, dboInsert, dboUnique, dboIndex);
@@ -1205,8 +1205,33 @@ begin
 end;
 
 procedure DateTimeToField(AField: TDeltaField; const DateTime: string);
+var
+  Dt: TDateTime;
+  Trimmed: string;
 begin
-  AField.Value := ISO8601ToDateDef(DateTime, 0);
+  Trimmed := Trim(DateTime);
+  if Trimmed = '' then
+  begin
+    if AField is TDeltaFieldNullable then
+    begin
+      AField.Clear;
+      Exit;
+    end;
+    raise EConvertError.CreateFmt('Campo "%s" obrigatório: data/hora vazia.', [AField.FieldName]);
+  end;
+
+  if (AField is TDFDateNull) or (AField is TDFDateRequired) then
+  begin
+    if not TDataISO.TryParse(Trimmed, Dt) then
+      raise EConvertError.CreateFmt('Formato de data inválido para "%s": "%s". Esperado YYYY-MM-DD ou ISO-8601.', [AField.FieldName, DateTime]);
+    AField.Value := Dt;
+  end
+  else
+  begin
+    if not TDataHoraISO.TryParse(Trimmed, Dt) then
+      raise EConvertError.CreateFmt('Formato de data/hora inválido para "%s": "%s". Esperado ISO-8601.', [AField.FieldName, DateTime]);
+    AField.Value := Dt;
+  end;
 end;
 
 { TForeignKey }
@@ -2024,14 +2049,19 @@ end;
 procedure TDFDateNull.SetValue(AValue: Variant);
 begin
   inherited SetValue(AValue);
-  if not VarIsNull(AValue) and (AValue = 0) then
+  if VarIsEmpty(AValue) or VarIsClear(AValue) then
+  begin
+    Self.Clear;
+    Exit;
+  end;
+  if not VarIsNull(AValue) and not VarIsStr(AValue) and (AValue = 0) then
     Self.Clear;
 end;
 
 function TDFDateNull.AsString: string;
 begin
   if IsNull then Result := ''
-  else Result := DateToISO8601(Self.Value);
+  else Result := TDataISO.FormatDate(Self.Value);
 end;
 
 function TDFDateNull.SwaggerDataType: string;
@@ -2094,7 +2124,7 @@ end;
 function TDFDateTimeNull.AsString: string;
 begin
   if IsNull then Result := ''
-  else Result := DateToISO8601(Self.Value);
+  else Result := TDataHoraISO.FormatDateTime(Self.Value);
 end;
 
 function TDFDateTimeNull.SwaggerDataType: string;
@@ -2122,7 +2152,7 @@ end;
 
 function TDFDateRequired.AsString: string;
 begin
-  Result := DateToISO8601(Self.Value);
+  Result := TDataISO.FormatDate(Self.Value);
 end;
 
 function TDFDateRequired.SwaggerDataType: string;
@@ -2178,7 +2208,7 @@ end;
 
 function TDFDateTimeRequired.AsString: string;
 begin
-  Result := DateToISO8601(Self.Value);
+  Result := TDataHoraISO.FormatDateTime(Self.Value);
 end;
 
 function TDFDateTimeRequired.SwaggerDataType: string;

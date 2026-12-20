@@ -323,7 +323,7 @@ begin
           dfkBoolean:
             AppendBoolean(Boolean(GetOrdProp(AModel, FieldMeta^.PropInfo)));
           dfkDateTime:
-            AppendString(FormatDateTime('yyyy-mm-dd hh:nn:ss', GetFloatProp(AModel, FieldMeta^.PropInfo)));
+            AppendString(SysUtils.FormatDateTime('yyyy-mm-dd"T"hh:nn:ss"-03:00"', GetFloatProp(AModel, FieldMeta^.PropInfo)));
           dfkString:
             AppendString(GetStrProp(AModel, FieldMeta^.PropInfo));
         else
