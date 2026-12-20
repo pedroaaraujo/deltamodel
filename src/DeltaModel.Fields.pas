@@ -5,7 +5,7 @@ unit DeltaModel.Fields;
 interface
 
 uses
-  Classes, SysUtils, DateUtils, Variants, Math, fgl, DeltaModelMessages, DeltaModel.DateISO;
+  Classes, SysUtils, DateUtils, Variants, Math, fgl, fpjson, jsonparser, DeltaModelMessages, DeltaModel.DateISO;
 
 type
   TDBOption = (dboPrimaryKey, dboUpdate, dboAutoInc, dboInsert, dboUnique, dboIndex);
@@ -496,6 +496,76 @@ type
     property RelationClass: TClass read FRelationClass;
     property ForeignKeyField: string read FForeignKeyField;
     property ReferencesField: string read FReferencesField;
+  end;
+
+  { Listas de valores escalares (ex.: [1, 2, 3] ou ["a", "b"]). Não são coluna
+    de banco: IsVirtual = True. Cada subclasse fixa o tipo dos itens e
+    valida cada elemento na entrada. }
+
+  TDFListKind = (dflInt64, dflInteger, dflString, dflDouble, dflBoolean);
+
+  TDFListBase = class(TDeltaField)
+  private
+    FItems: array of Variant;
+    function ConvertItem(const AValue: Variant): Variant;
+  protected
+    function GetValue: Variant; override;
+    procedure SetValue(AValue: Variant); override;
+    function ItemKind: TDFListKind; virtual; abstract;
+  public
+    constructor Create; override;
+    procedure Clear; override;
+    function IsNull: Boolean; override;
+    function IsValid: Boolean; override;
+    function AsString: string; override;
+    procedure SetAsString(const AValue: string); override;
+    function SwaggerDataType: string; override;
+    function ItemSwaggerType: string; virtual; abstract;
+    function ItemSwaggerFormat: string; virtual;
+    function Count: Integer;
+    function ItemAt(AIndex: Integer): Variant;
+    procedure AddItem(const AValue: Variant);
+    function AsJsonArray: string;
+    procedure LoadFromJsonText(const AText: string);
+    procedure LoadFromJsonData(AData: TJSONData);
+  end;
+
+  TDFListInt64 = class(TDFListBase)
+  protected
+    function ItemKind: TDFListKind; override;
+  public
+    function ItemSwaggerType: string; override;
+    function ItemSwaggerFormat: string; override;
+  end;
+
+  TDFListInteger = class(TDFListBase)
+  protected
+    function ItemKind: TDFListKind; override;
+  public
+    function ItemSwaggerType: string; override;
+    function ItemSwaggerFormat: string; override;
+  end;
+
+  TDFListString = class(TDFListBase)
+  protected
+    function ItemKind: TDFListKind; override;
+  public
+    function ItemSwaggerType: string; override;
+  end;
+
+  TDFListDouble = class(TDFListBase)
+  protected
+    function ItemKind: TDFListKind; override;
+  public
+    function ItemSwaggerType: string; override;
+    function ItemSwaggerFormat: string; override;
+  end;
+
+  TDFListBoolean = class(TDFListBase)
+  protected
+    function ItemKind: TDFListKind; override;
+  public
+    function ItemSwaggerType: string; override;
   end;
 
   { TDFHasOne }
@@ -2337,6 +2407,297 @@ procedure TDFForeignKey.References(ATable: TClass; const AField: string;
   AOnDelete: TForeignKeyEvent; AOnUpdate: TForeignKeyEvent);
 begin
   ForeignKey.References(ATable, AField, AOnDelete, AOnUpdate);
+end;
+
+{ TDFListBase }
+
+constructor TDFListBase.Create;
+begin
+  inherited Create;
+  FFieldKind := dfkVirtual;
+  FIsVirtual := True;
+  SetLength(FItems, 0);
+end;
+
+function TDFListBase.ConvertItem(const AValue: Variant): Variant;
+var
+  D: Double;
+  I: Int64;
+begin
+  if VarIsNull(AValue) or VarIsEmpty(AValue) then
+    raise EConvertError.CreateFmt('Campo "%s": itens nulos não são permitidos na lista.', [FieldName]);
+
+  case ItemKind of
+    dflInt64, dflInteger:
+      begin
+        if VarIsStr(AValue) or (VarType(AValue) = varBoolean) then
+          raise EConvertError.CreateFmt('Campo "%s": o item deve ser um número inteiro.', [FieldName]);
+        D := VarAsType(AValue, varDouble);
+        if IsNan(D) or IsInfinite(D) or (Frac(D) <> 0) then
+          raise EConvertError.CreateFmt('Campo "%s": o item deve ser um número inteiro.', [FieldName]);
+        I := Trunc(D);
+        if (ItemKind = dflInteger) and ((I < Low(Integer)) or (I > High(Integer))) then
+          raise EConvertError.CreateFmt('Campo "%s": item fora do intervalo de inteiro de 32 bits.', [FieldName]);
+        Result := I;
+      end;
+    dflDouble:
+      begin
+        if VarIsStr(AValue) or (VarType(AValue) = varBoolean) then
+          raise EConvertError.CreateFmt('Campo "%s": o item deve ser um número.', [FieldName]);
+        D := VarAsType(AValue, varDouble);
+        if IsNan(D) or IsInfinite(D) then
+          raise EConvertError.CreateFmt('Campo "%s": o item deve ser um número finito.', [FieldName]);
+        Result := D;
+      end;
+    dflString:
+      begin
+        if not VarIsStr(AValue) then
+          raise EConvertError.CreateFmt('Campo "%s": o item deve ser um texto.', [FieldName]);
+        Result := VarToStr(AValue);
+      end;
+    dflBoolean:
+      begin
+        if VarType(AValue) <> varBoolean then
+          raise EConvertError.CreateFmt('Campo "%s": o item deve ser verdadeiro ou falso.', [FieldName]);
+        Result := Boolean(AValue);
+      end;
+  end;
+end;
+
+function TDFListBase.GetValue: Variant;
+begin
+  Result := AsJsonArray;
+end;
+
+procedure TDFListBase.SetValue(AValue: Variant);
+begin
+  if VarIsNull(AValue) or VarIsEmpty(AValue) then
+    Clear
+  else
+    LoadFromJsonText(VarToStr(AValue));
+end;
+
+procedure TDFListBase.Clear;
+begin
+  SetLength(FItems, 0);
+end;
+
+function TDFListBase.IsNull: Boolean;
+begin
+  Result := Length(FItems) = 0;
+end;
+
+function TDFListBase.IsValid: Boolean;
+begin
+  Result := True;
+end;
+
+function TDFListBase.AsString: string;
+begin
+  Result := AsJsonArray;
+end;
+
+procedure TDFListBase.SetAsString(const AValue: string);
+begin
+  if Trim(AValue) = '' then
+    Clear
+  else
+    LoadFromJsonText(AValue);
+end;
+
+function TDFListBase.SwaggerDataType: string;
+begin
+  Result := 'array';
+end;
+
+function TDFListBase.ItemSwaggerFormat: string;
+begin
+  Result := '';
+end;
+
+function TDFListBase.Count: Integer;
+begin
+  Result := Length(FItems);
+end;
+
+function TDFListBase.ItemAt(AIndex: Integer): Variant;
+begin
+  if (AIndex < 0) or (AIndex >= Length(FItems)) then
+    raise EConvertError.CreateFmt('Campo "%s": índice %d fora da lista.', [FieldName, AIndex]);
+  Result := FItems[AIndex];
+end;
+
+procedure TDFListBase.AddItem(const AValue: Variant);
+var
+  N: Integer;
+begin
+  N := Length(FItems);
+  SetLength(FItems, N + 1);
+  FItems[N] := ConvertItem(AValue);
+end;
+
+function TDFListBase.AsJsonArray: string;
+var
+  I: Integer;
+  Txt: TJSONString;
+  Fs: TFormatSettings;
+begin
+  Fs := DefaultFormatSettings;
+  Fs.DecimalSeparator := '.';
+  Result := '[';
+  for I := 0 to High(FItems) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    case ItemKind of
+      dflInt64, dflInteger:
+        Result := Result + IntToStr(Int64(FItems[I]));
+      dflDouble:
+        Result := Result + FormatFloat('0.################', Double(FItems[I]), Fs);
+      dflString:
+        begin
+          Txt := TJSONString.Create(VarToStr(FItems[I]));
+          try
+            Result := Result + Txt.AsJSON;
+          finally
+            Txt.Free;
+          end;
+        end;
+      dflBoolean:
+        if Boolean(FItems[I]) then
+          Result := Result + 'true'
+        else
+          Result := Result + 'false';
+    end;
+  end;
+  Result := Result + ']';
+end;
+
+procedure TDFListBase.LoadFromJsonText(const AText: string);
+var
+  Data: TJSONData;
+begin
+  try
+    Data := GetJSON(AText);
+  except
+    on E: EJSONParser do
+      raise EConvertError.CreateFmt('Campo "%s": JSON de lista inválido (%s).', [FieldName, E.Message]);
+  end;
+  try
+    LoadFromJsonData(Data);
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TDFListBase.LoadFromJsonData(AData: TJSONData);
+var
+  Arr: TJSONArray;
+  Tmp: array of Variant;
+  El: TJSONData;
+  I: Integer;
+begin
+  if not (AData is TJSONArray) then
+    raise EConvertError.CreateFmt('Campo "%s": esperado um array JSON.', [FieldName]);
+
+  Arr := TJSONArray(AData);
+  SetLength(Tmp, Arr.Count);
+  for I := 0 to Arr.Count - 1 do
+  begin
+    El := Arr.Items[I];
+    case El.JSONType of
+      jtNumber:
+        if El is TJSONIntegerNumber then
+          Tmp[I] := TJSONIntegerNumber(El).AsInt64
+        else
+          Tmp[I] := El.AsFloat;
+      jtString:
+        Tmp[I] := El.AsString;
+      jtBoolean:
+        Tmp[I] := El.AsBoolean;
+    else
+      raise EConvertError.CreateFmt('Campo "%s": o item %d não é um valor escalar.', [FieldName, I]);
+    end;
+    Tmp[I] := ConvertItem(Tmp[I]);
+  end;
+
+  // Só substitui a lista depois de validar todos os itens.
+  FItems := Tmp;
+end;
+
+{ TDFListInt64 }
+
+function TDFListInt64.ItemKind: TDFListKind;
+begin
+  Result := dflInt64;
+end;
+
+function TDFListInt64.ItemSwaggerType: string;
+begin
+  Result := 'integer';
+end;
+
+function TDFListInt64.ItemSwaggerFormat: string;
+begin
+  Result := 'int64';
+end;
+
+{ TDFListInteger }
+
+function TDFListInteger.ItemKind: TDFListKind;
+begin
+  Result := dflInteger;
+end;
+
+function TDFListInteger.ItemSwaggerType: string;
+begin
+  Result := 'integer';
+end;
+
+function TDFListInteger.ItemSwaggerFormat: string;
+begin
+  Result := 'int32';
+end;
+
+{ TDFListString }
+
+function TDFListString.ItemKind: TDFListKind;
+begin
+  Result := dflString;
+end;
+
+function TDFListString.ItemSwaggerType: string;
+begin
+  Result := 'string';
+end;
+
+{ TDFListDouble }
+
+function TDFListDouble.ItemKind: TDFListKind;
+begin
+  Result := dflDouble;
+end;
+
+function TDFListDouble.ItemSwaggerType: string;
+begin
+  Result := 'number';
+end;
+
+function TDFListDouble.ItemSwaggerFormat: string;
+begin
+  Result := 'double';
+end;
+
+{ TDFListBoolean }
+
+function TDFListBoolean.ItemKind: TDFListKind;
+begin
+  Result := dflBoolean;
+end;
+
+function TDFListBoolean.ItemSwaggerType: string;
+begin
+  Result := 'boolean';
 end;
 
 { TDFHasMany }

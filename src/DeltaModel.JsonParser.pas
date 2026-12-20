@@ -481,6 +481,16 @@ begin
     ParseHasMany(AObj, AProp, TDFHasMany(AField));
     Exit;
   end;
+  if AField is TDFListBase then
+  begin
+    if IsNullToken then
+      AField.Clear
+    else if FPtr^ <> '[' then
+      raise Exception.CreateFmt('Invalid value for "%s.%s". Esperado um array JSON.', [AObj.ClassName, AProp^.Name])
+    else
+      TDFListBase(AField).LoadFromJsonText(string(RawValue));
+    Exit;
+  end;
 
   if IsNullToken then
   begin

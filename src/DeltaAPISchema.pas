@@ -38,12 +38,24 @@ begin
   Result := DeltaFormatFloatFixed(AsFloat, 4);
 end;
 
+{ Esquema dos itens de uma lista escalar: { "type": ..., "format": ... } }
+function ListItemsSchema(AField: TDFListBase): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('type', AField.ItemSwaggerType);
+  if AField.ItemSwaggerFormat <> '' then
+    Result.Add('format', AField.ItemSwaggerFormat);
+end;
+
 { Emits the example with the JSON type declared for the field, so numbers and
   booleans are not rendered as strings (e.g. "example": 12.5, not "12.5"). }
 procedure AddDeltaFieldExample(ASchemaObj: TJSONObject; AField: TDeltaField);
 var
   DataType: string;
 begin
+  // Listas não têm exemplo escalar: o contrato já descreve os itens
+  if AField is TDFListBase then
+    Exit;
   DataType := AField.SwaggerDataType;
   try
     if DataType = 'integer' then
@@ -247,6 +259,11 @@ begin
                   end
                   else
                     SchemaObj.Add('properties', TJSONObject.Create);
+                end
+                else if NestedObj is TDFListBase then
+                begin
+                  SchemaObj.Add('type', 'array');
+                  SchemaObj.Add('items', ListItemsSchema(TDFListBase(NestedObj)));
                 end
                 else
                 begin

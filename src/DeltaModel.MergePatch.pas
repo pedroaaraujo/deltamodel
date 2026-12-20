@@ -245,6 +245,18 @@ begin
     Exit(False);
   end;
 
+  // Lista escalar: array substitui a lista inteira (RFC 7396); null limpa
+  if ADeltaField is TDFListBase then
+  begin
+    if APatchVal.JSONType = jtNull then
+      TDFListBase(ADeltaField).Clear
+    else
+      TDFListBase(ADeltaField).LoadFromJsonData(APatchVal);
+    ADeltaField.Dirty := True;
+    AModel.MarkDirty(AFieldMeta^.PropIndex);
+    Exit(True);
+  end;
+
   // Nested HasMany relation (RFC 7396: arrays are replaced atomically)
   if ADeltaField is TDFHasMany then
   begin

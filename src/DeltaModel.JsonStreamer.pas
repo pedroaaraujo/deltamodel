@@ -254,6 +254,10 @@ begin
         else
           AppendNull;
       end
+      else if DeltaField is TDFListBase then
+      begin
+        AppendRaw(TDFListBase(DeltaField).AsJsonArray);
+      end
       else if DeltaField is TDFHasMany then
       begin
         AppendChar('[');

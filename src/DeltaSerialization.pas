@@ -166,6 +166,13 @@ begin
                 DeserializeObj((PropObj as TDFHasOne).Model, TJSONObject(PropValue));
             end;
           end
+          else if (PropObj is TDFListBase) then
+          begin
+            if PropValue.JSONType = jtNull then
+              TDFListBase(PropObj).Clear
+            else
+              TDFListBase(PropObj).LoadFromJsonData(PropValue);
+          end
           else if (PropObj is TDFHasMany) then
           begin
             (PropObj as TDFHasMany).Clear;
@@ -333,6 +340,14 @@ begin
                     JsonData.Add(PropName, SerializeToJsonObj((NestedObj as TDFHasOne).Model))
                   else
                     JsonData.Add(PropName, TJSONNull.Create);
+                end
+                else if NestedObj is TDFListBase then
+                begin
+                  // Lista escalar: array JSON real, não texto
+                  if TDFListBase(NestedObj).IsNull then
+                    JsonData.Add(PropName, TJSONArray.Create)
+                  else
+                    JsonData.Add(PropName, GetJSON(TDFListBase(NestedObj).AsJsonArray));
                 end
                 else if NestedObj is TDFHasMany then
                 begin
