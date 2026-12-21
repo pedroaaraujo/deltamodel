@@ -7,7 +7,7 @@ interface
 uses
   Classes, SysUtils, Variants, DB, SQLDB,
   DatabaseURLParser, DeltaModel.Fields, DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces,
-  DeltaModel.ORM.Connection, DeltaModel.ORM.Registry;
+  DeltaModel.ORM.Connection, DeltaModel.ORM.Registry, DeltaModel.ORM.Profile;
 
 type
   { ISQLDBConnectionAccess: Optional escape hatch to underlying SQLDB components }
@@ -332,12 +332,15 @@ end;
 function TSQLDBStatement.Execute: Int64;
 var
   Qry: TSQLQuery;
+  T0: QWord;
 begin
   EnsureConnected;
+  ProfileBegin(T0);
 
   if (FParams.Count = 0) and ((FTransaction = nil) or (not FTransaction.Active)) then
   begin
     FConnector.ExecuteDirect(FSQL);
+    ProfileEnd(T0, FSQL);
     Exit(0);
   end;
 
@@ -349,6 +352,7 @@ begin
     BindParamsToQuery(Qry);
     Qry.ExecSQL;
     Result := Qry.RowsAffected;
+    ProfileEnd(T0, FSQL);
   finally
     Qry.Free;
   end;
@@ -357,8 +361,10 @@ end;
 function TSQLDBStatement.ExecuteQuery: IDeltaResultSet;
 var
   Qry: TSQLQuery;
+  T0: QWord;
 begin
   EnsureConnected;
+  ProfileBegin(T0);
 
   Qry := TSQLQuery.Create(nil);
   try
@@ -370,6 +376,7 @@ begin
     BindParamsToQuery(Qry);
     Qry.Open;
     Result := TSQLDBResultSet.Create(Qry);
+    ProfileEnd(T0, FSQL);
   except
     Qry.Free;
     raise;
