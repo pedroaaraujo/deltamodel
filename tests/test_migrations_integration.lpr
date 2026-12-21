@@ -5,11 +5,17 @@ uses
   sqlite3conn, pqconnection, ibconnection, mysql57conn, mysql57dyn,
   DeltaModel, DeltaModel.Fields,
   DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces, DeltaModel.ORM.Registry,
-  DeltaModel.ORM.Dialects, DeltaModel.ORM.Driver.SQLDB, DeltaModel.ORM.Schema;
+  DeltaModel.ORM.Dialects, DeltaModel.ORM.Driver.SQLDB, DatabaseURLParser, DeltaModel.ORM.Schema;
 
 type
   TConnectorAccess = class(TSQLConnector)
     procedure ConfigureMariaDB;
+  end;
+  { Real connection whose Rollback fails on demand (simulates a dropped link). }
+  TFailingRollbackConnection = class(TSQLDBConnection)
+  public
+    FailRollback: Boolean;
+    procedure Rollback; override;
   end;
   TParent = class(TDeltaModel)
   private
@@ -47,6 +53,14 @@ var
   Scenario: string;
   Checks: Integer;
   Conn: IDeltaConnection;
+  FailConn: TFailingRollbackConnection;
+
+procedure TFailingRollbackConnection.Rollback;
+begin
+  if FailRollback then
+    raise Exception.Create('rollback boom');
+  inherited Rollback;
+end;
 
 procedure TConnectorAccess.ConfigureMariaDB;
 begin
@@ -69,7 +83,7 @@ begin
   Id.DBOptions := [dboPrimaryKey];
   Code.FieldName := 'code';
   Code.DBOptions := [dboUnique];
-  if (Scenario = 'cycle') or (Scenario = 'inlinefail') then Code.ForeignKey.References(TChild, 'id', fkNone, fkNone);
+  if (Scenario = 'cycle') or (Scenario = 'inlinefail') or (Scenario = 'rbfail') then Code.ForeignKey.References(TChild, 'id', fkNone, fkNone);
 end;
 
 procedure TBadFK.AfterConstruction;
@@ -132,7 +146,7 @@ begin
     Conn.ExecuteDirect('INSERT INTO ' + ParentName + ' (id) VALUES (7)');
     Conn.Commit;
   end;
-  if Name = 'inlinefail' then
+  if (Name = 'inlinefail') or (Name = 'rbfail') then
   begin
     // Only the child exists, with an orphan row; the parent is new (inline FK).
     Conn.ExecuteDirect('CREATE TABLE ' + ChildName + ' (id INTEGER NOT NULL PRIMARY KEY, parent_id INTEGER, other_id INTEGER)');
@@ -155,7 +169,7 @@ begin
     try
       Schema.RegisterModel(TChild);
       Schema.RegisterModel(TParent);
-      if Name = 'inlinefail' then Schema.RegisterModel(TBadFK);
+      if (Name = 'inlinefail') or (Name = 'rbfail') then Schema.RegisterModel(TBadFK);
       if IsSQLite and ((Name = 'alter') or (Name = 'existing') or (Name = 'legacy') or (Name = 'orphan')) then
       begin
         Failed := False;
@@ -172,15 +186,24 @@ begin
         end;
         Exit;
       end;
-      if Name = 'inlinefail' then
+      if (Name = 'inlinefail') or (Name = 'rbfail') then
       begin
         if IsSQLite then Exit;
         Failed := False;
         try Schema.PrepareDB(True);
-        except on E: Exception do begin Failed := True; WriteLn('Expected error: ', E.Message); end; end;
+        except on E: Exception do begin
+          Failed := True; WriteLn('Expected error: ', E.ClassName, ': ', E.Message);
+          if Name = 'rbfail' then
+          begin
+            Check(Pos('rollback boom', E.Message) > 0, 'rollback failure is reported in the message');
+            Check(Pos('errno: 150', E.Message) > 0, 'original error is preserved');
+            Check(E.ClassName <> 'Exception', 'original exception class is preserved');
+          end;
+        end; end;
         Check(Failed, 'a CREATE TABLE inside the FK-off window fails');
         Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
           'FK validation is on after a failure past an inline FK');
+        if Name = 'rbfail' then begin FailConn.FailRollback := False; Conn.Rollback; end;
         Exit;
       end;
       if Name = 'orphan' then
@@ -238,9 +261,15 @@ begin
             'SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS ' +
             'WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ''' + ParentName + '''')) = 1,
             'inline FK exists in the catalog');
+        if IsSQLite then
+          Check(Integer(Conn.ExecuteScalar('PRAGMA foreign_keys')) = 1,
+            'SQLite enforces foreign keys in the cycle scenario');
         Failed := False;
         try
           Conn.ExecuteDirect('INSERT INTO ' + ParentName + ' (id,code) VALUES (1,999)');
+          Conn.Commit;
+          // Not rejected: remove the dirty row before the Check fails.
+          Conn.ExecuteDirect('DELETE FROM ' + ParentName + ' WHERE id = 1');
           Conn.Commit;
         except
           on E: Exception do begin
@@ -289,6 +318,7 @@ var
   URL, VersionSQL: string;
   Attempts: Integer;
   SQLDBAccess: ISQLDBConnectionAccess;
+  Cfg: TDatabaseConfig;
 begin
   try
     URL := GetEnvironmentVariable('DELTAMODEL_TEST_URL');
@@ -324,6 +354,19 @@ begin
       RunScenario('indexed');
       RunScenario('orphan');
       RunScenario('inlinefail');
+      if SameText(Conn.Dialect.Name, 'MySQL') then
+      begin
+        // Same database, new session whose Rollback fails: the FK restore
+        // must still run and the original error must survive.
+        Cfg := ParseDatabaseURL(URL);
+        try FailConn := TFailingRollbackConnection.Create(Cfg, Conn.Dialect);
+        finally Cfg.Params.Free; end;
+        Conn := FailConn;
+        TConnectorAccess(FailConn.Connector).ConfigureMariaDB;
+        Conn.Connect;
+        FailConn.FailRollback := True;
+        RunScenario('rbfail');
+      end;
       WriteLn('RESULT: ', Checks, ' integration checks passed');
     finally Conn := nil; end;
   except

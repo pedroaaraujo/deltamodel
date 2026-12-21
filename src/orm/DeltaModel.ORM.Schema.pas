@@ -515,7 +515,7 @@ var
   S: string;
   HasMigration: Boolean;
   ModelDDLCount, InfrastructureDDLCount: Integer;
-  Checksum, MigrationName: string;
+  Checksum, MigrationName, Secondary: string;
   DDL: IDeltaDDLDialect;
 begin
   DDL := FConnection.Dialect.DDL;
@@ -588,10 +588,19 @@ begin
     except
       on E: Exception do
       begin
-        // Roll back first, then never hand the session back with FK
-        // validation off. A failed restore must not hide the original error.
-        if FConnection.TransactionActive then
-          FConnection.Rollback;
+        // Roll back and restore FK validation as independent attempts: a
+        // failure in one must not skip the other, nor replace the original
+        // error. Every secondary failure is appended to the original message
+        // and the original exception object (and class) is re-raised.
+        Secondary := '';
+        try
+          if FConnection.TransactionActive then
+            FConnection.Rollback;
+        except
+          on R: Exception do
+            Secondary := Secondary + ' | additionally, rollback failed: ' +
+              R.ClassName + ': ' + R.Message;
+        end;
         if FForeignKeyChecksOff then
         begin
           FForeignKeyChecksOff := False;
@@ -599,10 +608,12 @@ begin
             FConnection.ExecuteDirect(DDL.ForeignKeyChecksSQL(True));
           except
             on R: Exception do
-              raise Exception.Create(E.Message +
-                ' | additionally, restoring FOREIGN_KEY_CHECKS failed: ' + R.Message);
+              Secondary := Secondary + ' | additionally, restoring ' +
+                'FOREIGN_KEY_CHECKS failed: ' + R.ClassName + ': ' + R.Message;
           end;
         end;
+        if Secondary <> '' then
+          E.Message := E.Message + Secondary;
         raise;
       end;
     end;
