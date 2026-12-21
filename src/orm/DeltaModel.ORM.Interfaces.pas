@@ -105,6 +105,11 @@ type
     function SupportsOnUpdateClause: Boolean;
     function OnRestrictClause: string;
     function RequiresCommitAfterInfraDDL: Boolean;
+    { True when several FKs of one table can be added in a single ALTER TABLE
+      ('ALTER TABLE t ADD CONSTRAINT a ..., ADD CONSTRAINT b ...'). }
+    function MergeForeignKeysPerTable: Boolean;
+    { Session statement that turns FK validation on/off; '' when unsupported. }
+    function ForeignKeyChecksSQL(AEnabled: Boolean): string;
     function SanitizeIdentifier(const AName: string): string;
     function MigrationVersionColumnType: string;
     function ColumnTypeDDL(AField: TDeltaField;
@@ -129,6 +134,10 @@ type
       ANames: TStrings);
     function ForeignKeyExists(AConn: IDeltaConnection; const ATable, AColumn,
       ARefTable, ARefColumn: string): Boolean;
+    { One query listing every FK column of the current schema, with columns
+      source_table, source_column, target_table, target_column and
+      constraint_name; '' when the dialect has no bulk catalog query. }
+    function AllForeignKeysSQL: string;
   end;
 
   { IDeltaDialect: Complete SQL + DDL + Introspection bundle for one DBMS }

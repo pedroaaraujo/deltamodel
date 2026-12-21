@@ -1,7 +1,7 @@
 program test_migrations_integration;
 {$mode ObjFPC}{$H+}
 uses
-  cthreads, cwstring, Classes, SysUtils, Variants, SQLDB,
+  cthreads, cwstring, Classes, SysUtils, StrUtils, Variants, SQLDB,
   sqlite3conn, pqconnection, ibconnection, mysql57conn, mysql57dyn,
   DeltaModel, DeltaModel.Fields,
   DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces, DeltaModel.ORM.Registry,
@@ -135,6 +135,9 @@ begin
         except on E: Exception do begin Failed := Pos('FOREIGN KEY', UpperCase(E.Message)) > 0; WriteLn('Expected FK error: ', E.Message); end; end;
         Check(Failed, 'orphan data prevents FK creation');
         Check(Int64(Conn.ExecuteScalar('SELECT MAX(version) FROM deltamodel_schema_migrations')) = Version, 'failed migration does not record success');
+        if Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '' then
+          Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
+            'FK validation is on after a failed PrepareDB');
         Exit;
       end;
       Schema.PrepareDB(False);
@@ -146,9 +149,28 @@ begin
           Check(Pos('ALTER TABLE ' + ParentName + ' ADD ', Plan) < Pos('FOREIGN KEY', Plan), 'new target column precedes FK');
         if Name = 'legacy' then
           Check(Pos('FOREIGN KEY (parent_id)', Plan) = 0, 'legacy FK not duplicated');
+        if Conn.Dialect.DDL.MergeForeignKeysPerTable then
+        begin
+          // Child FKs target parent.code (UNIQUE, not the PK): they must stay
+          // in ALTER TABLE, after the index that makes them valid.
+          if (Name = 'fresh') or (Name = 'indexed') then
+            Check(Pos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan) > 0,
+              'FK to a non-PK column stays in ALTER TABLE');
+          // In 'cycle', parent.code targets child.id (the PK): inline.
+          if Name = 'cycle' then
+            Check(Pos('ALTER TABLE ' + ParentName + ' ADD CONSTRAINT FK_', Plan) = 0,
+              'FK of a new table to a PK goes inside its CREATE TABLE');
+          if Name = 'existing' then
+            Check(Pos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan) =
+              RPos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan),
+              'FKs of an existing table merged in one ALTER TABLE');
+        end;
       end;
       Schema.PrepareDB(True);
       Check(Schema.DatabaseVersion > 0, 'migration recorded after successful DDL');
+      if Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '' then
+        Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
+          'FK validation is on again after PrepareDB');
       if Name <> 'cycle' then
       begin
         Conn.ExecuteDirect('INSERT INTO ' + ParentName + ' (id,code) VALUES (1,100)');

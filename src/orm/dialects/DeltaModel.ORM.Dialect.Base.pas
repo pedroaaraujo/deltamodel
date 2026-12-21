@@ -53,6 +53,8 @@ type
     function SupportsOnUpdateClause: Boolean; virtual;
     function OnRestrictClause: string; virtual;
     function RequiresCommitAfterInfraDDL: Boolean; virtual;
+    function MergeForeignKeysPerTable: Boolean; virtual;
+    function ForeignKeyChecksSQL(AEnabled: Boolean): string; virtual;
     function SanitizeIdentifier(const AName: string): string; virtual;
     function MigrationVersionColumnType: string; virtual;
     function ColumnTypeDDL(AField: TDeltaField;
@@ -80,6 +82,7 @@ type
       ANames: TStrings); virtual;
     function ForeignKeyExists(AConn: IDeltaConnection; const ATable, AColumn,
       ARefTable, ARefColumn: string): Boolean; virtual;
+    function AllForeignKeysSQL: string; virtual;
   end;
 
   { TBaseDialect: Composes SQL + DDL + Introspector }
@@ -331,6 +334,16 @@ begin
   Result := 'RESTRICT';
 end;
 
+function TBaseDDLDialect.MergeForeignKeysPerTable: Boolean;
+begin
+  Result := False;
+end;
+
+function TBaseDDLDialect.ForeignKeyChecksSQL(AEnabled: Boolean): string;
+begin
+  Result := '';
+end;
+
 function TBaseDDLDialect.RequiresCommitAfterInfraDDL: Boolean;
 begin
   Result := False;
@@ -519,6 +532,11 @@ begin
   finally
     RS.Close;
   end;
+end;
+
+function TBaseSchemaIntrospector.AllForeignKeysSQL: string;
+begin
+  Result := '';
 end;
 
 { TBaseDialect }

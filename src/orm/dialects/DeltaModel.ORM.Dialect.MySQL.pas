@@ -30,12 +30,16 @@ type
       const AServerInfo: TDeltaServerInfo): string; override;
     function PrimitiveColumnTypeDDL(AKind: TTypeKind;
       const AServerInfo: TDeltaServerInfo): string; override;
+    function MergeForeignKeysPerTable: Boolean; override;
+    function ForeignKeyChecksSQL(AEnabled: Boolean): string; override;
   end;
 
   TMySQLIntrospector = class(TBaseSchemaIntrospector)
   protected
     function IndexNamesSQL(const ATable: string): string; override;
     function ForeignKeysSQL(const ATable: string): string; override;
+  public
+    function AllForeignKeysSQL: string; override;
   end;
 
   TMySQLDialect = class(TBaseDialect)
@@ -123,6 +127,19 @@ begin
     [AField.FieldName, ASQLType]);
 end;
 
+function TMySQLDDLDialect.MergeForeignKeysPerTable: Boolean;
+begin
+  Result := True;
+end;
+
+function TMySQLDDLDialect.ForeignKeyChecksSQL(AEnabled: Boolean): string;
+begin
+  if AEnabled then
+    Result := 'SET FOREIGN_KEY_CHECKS=1'
+  else
+    Result := 'SET FOREIGN_KEY_CHECKS=0';
+end;
+
 { TMySQLIntrospector }
 
 function TMySQLIntrospector.IndexNamesSQL(const ATable: string): string;
@@ -139,6 +156,16 @@ begin
     'AND (SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE k2 ' +
     'WHERE k2.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND k2.TABLE_NAME=k.TABLE_NAME ' +
     'AND k2.CONSTRAINT_NAME=k.CONSTRAINT_NAME)=1 AND TABLE_NAME=' + QuotedStr(ATable);
+end;
+
+function TMySQLIntrospector.AllForeignKeysSQL: string;
+begin
+  // Sem subconsulta correlacionada: a contagem de colunas por constraint
+  // (para ignorar FKs compostas) e feita em memoria pelo chamador.
+  Result := 'SELECT TABLE_NAME AS source_table, COLUMN_NAME AS source_column, ' +
+    'REFERENCED_TABLE_NAME AS target_table, REFERENCED_COLUMN_NAME AS target_column, ' +
+    'CONSTRAINT_NAME AS constraint_name FROM information_schema.KEY_COLUMN_USAGE ' +
+    'WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL';
 end;
 
 { TMySQLDialect }
