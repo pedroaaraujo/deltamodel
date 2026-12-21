@@ -14,7 +14,7 @@ mssql_image=${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
 servers=${DM_SERVERS:-postgres mysql firebird}
 # Extra environment forwarded to the runner (TEST_BACKENDS, RUN_BENCH, ...).
 runner_env=()
-for var in TEST_BACKENDS DELTAMODEL_TEST_WAIT RUN_BENCH SKIP_TESTS BENCH_BEFORE DELTAMODEL_PROFILE; do
+for var in TEST_BACKENDS DELTAMODEL_TEST_WAIT RUN_BENCH BENCH_REPEAT SKIP_TESTS BENCH_BEFORE DELTAMODEL_PROFILE; do
   if [[ -n "${!var:-}" ]]; then runner_env+=(-e "$var=${!var}"); fi
 done
 # Optional: source tree of an older revision mounted at /before (benchmark).

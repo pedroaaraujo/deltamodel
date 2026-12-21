@@ -51,12 +51,16 @@ if [ "${RUN_BENCH:-}" = 1 ]; then
   for backend in ${TEST_BACKENDS:-postgresql mysql firebird sqlite}; do
     set_url "$backend"
     echo "BENCH BACKEND $backend"
-    if [ -d /before ]; then
-      echo "BENCH VARIANT before"
-      /tmp/bench-before/bench_preparedb || result=1
-    fi
-    echo "BENCH VARIANT after"
-    /tmp/deltamodel-build/bench_preparedb || result=1
+    n=0
+    while [ "$n" -lt "${BENCH_REPEAT:-1}" ]; do
+      n=$((n+1))
+      if [ -d /before ]; then
+        echo "BENCH VARIANT before run $n"
+        /tmp/bench-before/bench_preparedb || result=1
+      fi
+      echo "BENCH VARIANT after run $n"
+      /tmp/deltamodel-build/bench_preparedb || result=1
+    done
   done
 fi
 exit "$result"

@@ -10,7 +10,7 @@ uses
   sqlite3conn, pqconnection, ibconnection, mysql57conn, mysql57dyn, mssqlconn, oracleconnection,
   DeltaModel, DeltaModel.Fields,
   DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces, DeltaModel.ORM.Registry,
-  DeltaModel.ORM.Dialects, DeltaModel.ORM.Driver.SQLDB, DatabaseURLParser, DeltaModel.ORM.Schema;
+  DeltaModel.ORM.Dialects, DeltaModel.ORM.Driver.SQLDB, DatabaseURLParser, DeltaModel.ORM.Schema, DeltaModel.ORM.Profile;
 
 {$I bench_preparedb_types.inc}
 
@@ -64,7 +64,9 @@ var
   Schema: TDeltaORMSchema;
   T0: QWord;
   I, Total, AlterFK, InlineFK: Integer;
+  Report: TStringList;
 begin
+  ProfileReset;
   Schema := TDeltaORMSchema.Create(Conn);
   try
     RegisterBenchModels(Schema);
@@ -83,6 +85,16 @@ begin
     end;
     WriteLn('RESULT backend=', Conn.Dialect.Name, ' phase=', Phase, ' ms=', T0,
       ' statements=', Total, ' alter_fk=', AlterFK, ' create_with_fk=', InlineFK);
+    if ProfileEnabled then
+    begin
+      Report := TStringList.Create;
+      try
+        ProfileReport(Report, 8);
+        WriteLn('PROFILE phase=', Phase, LineEnding, Report.Text);
+      finally
+        Report.Free;
+      end;
+    end;
   finally
     Schema.Free;
   end;
