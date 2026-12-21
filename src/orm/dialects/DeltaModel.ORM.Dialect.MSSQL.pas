@@ -30,6 +30,11 @@ type
     function FormatAutoIncrementColumn(AField: TDeltaField; const ASQLType: string;
       AIsPK: Boolean; const AServerInfo: TDeltaServerInfo): string; override;
   public
+    function OnRestrictClause: string; override;
+    function MigrationTimestampColumnType: string; override;
+    function MergeForeignKeysPerTable: Boolean; override;
+    function MergeForeignKeyClauses(const ATable: string; AClauses: TStrings): string; override;
+    function SupportsInlineForeignKeys: Boolean; override;
     function ColumnTypeDDL(AField: TDeltaField;
       const AServerInfo: TDeltaServerInfo): string; override;
     function PrimitiveColumnTypeDDL(AKind: TTypeKind;
@@ -40,6 +45,8 @@ type
   protected
     function IndexNamesSQL(const ATable: string): string; override;
     function ForeignKeysSQL(const ATable: string): string; override;
+  public
+    function AllForeignKeysSQL: string; override;
   end;
 
   TMSSQLDialect = class(TBaseDialect)
@@ -178,6 +185,54 @@ begin
     'FROM sys.foreign_key_columns f WHERE ' +
     '(SELECT COUNT(*) FROM sys.foreign_key_columns f2 WHERE f2.constraint_object_id=f.constraint_object_id)=1 ' +
     'AND f.parent_object_id=OBJECT_ID(' + QuotedStr(ATable) + ')';
+end;
+
+function TMSSQLDDLDialect.OnRestrictClause: string;
+begin
+  // T-SQL has no RESTRICT; NO ACTION is the same check, done at statement end.
+  Result := 'NO ACTION';
+end;
+
+function TMSSQLDDLDialect.MigrationTimestampColumnType: string;
+begin
+  // TIMESTAMP in T-SQL is rowversion and rejects explicit values.
+  Result := 'DATETIME2';
+end;
+
+function TMSSQLDDLDialect.MergeForeignKeysPerTable: Boolean;
+begin
+  Result := True;
+end;
+
+function TMSSQLDDLDialect.MergeForeignKeyClauses(const ATable: string;
+  AClauses: TStrings): string;
+var
+  I: Integer;
+begin
+  Result := 'ALTER TABLE ' + ATable + ' ADD ';
+  for I := 0 to AClauses.Count - 1 do
+  begin
+    if I > 0 then
+      Result := Result + ', ';
+    Result := Result + AClauses[I];
+  end;
+end;
+
+function TMSSQLDDLDialect.SupportsInlineForeignKeys: Boolean;
+begin
+  Result := True;
+end;
+
+function TMSSQLIntrospector.AllForeignKeysSQL: string;
+begin
+  Result := 'SELECT pt.name AS source_table, pc.name AS source_column, rt.name AS target_table, ' +
+    'rc.name AS target_column, fk.name AS constraint_name FROM sys.foreign_keys fk JOIN ' +
+    'sys.foreign_key_columns fkc ON fkc.constraint_object_id=fk.object_id JOIN sys.tables pt ' +
+    'ON pt.object_id=fk.parent_object_id JOIN sys.columns pc ON ' +
+    'pc.object_id=fkc.parent_object_id AND pc.column_id=fkc.parent_column_id JOIN sys.tables ' +
+    'rt ON rt.object_id=fk.referenced_object_id JOIN sys.columns rc ON ' +
+    'rc.object_id=fkc.referenced_object_id AND rc.column_id=fkc.referenced_column_id WHERE ' +
+    'pt.schema_id=SCHEMA_ID()';
 end;
 
 { TMSSQLDialect }

@@ -6,7 +6,7 @@ uses
   DeltaModel, DeltaModel.Fields,
   DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces, DeltaModel.ORM.Registry,
   DeltaModel.ORM.Connection, DeltaModel.ORM.DDL, DeltaModel.ORM.Schema,
-  DeltaModel.ORM.Dialects, DeltaModel.ORM.Driver.SQLDB;
+  DeltaModel.ORM.Dialects, DeltaModel.ORM.Driver.SQLDB, StrUtils;
 
 type
   TParent = class(TDeltaModel)
@@ -117,8 +117,9 @@ begin
   if Pos('FROM pg_indexes', ASQL) > 0 then
     Result := 'SELECT name FROM sqlite_master WHERE type=''index'' AND 1=0';
   if Pos('FROM pg_constraint', ASQL) > 0 then
-    Result := 'SELECT "from" AS source_column, "table" AS target_table, ' +
-      '"to" AS target_column FROM pragma_foreign_key_list(''migration_children'')';
+    Result := 'SELECT ''migration_children'' AS source_table, "from" AS source_column, ' +
+      '"table" AS target_table, "to" AS target_column, ''fk_'' || id AS constraint_name ' +
+      'FROM pragma_foreign_key_list(''migration_children'')';
 end;
 
 function TPlanningConnection.CreateStatement(const ASQL: string): IDeltaStatement;
@@ -177,6 +178,7 @@ var
   Child: TChild;
   Plan, FK1, FK2: string;
   Cycle: Boolean;
+  AlterFK: Integer;
 begin
   for Cycle := False to True do
   begin
@@ -197,12 +199,21 @@ begin
         Plan := Schema.SQL.Text;
         Check(Pos('ALTER TABLE migration_children ADD CONSTRAINT FK_', Plan) > 0, 'FK deferred to ALTER TABLE');
         Check(Pos('REFERENCES migration_parents(code)', Plan) > 0, 'FK uses custom TableName');
-        Check((Pos('CREATE INDEX', Plan) > 0) and (Pos('CREATE INDEX', Plan) < Pos('FOREIGN KEY', Plan)), 'Indexes precede all FKs');
-        Check(Pos('UNIQUE (code)', Plan) < Pos('FOREIGN KEY', Plan), 'Referenced UNIQUE precedes all FKs');
+        AlterFK := Pos('ALTER TABLE migration_children ADD CONSTRAINT FK_', Plan);
+        Check((Pos('CREATE INDEX', Plan) > 0) and (Pos('CREATE INDEX', Plan) < AlterFK), 'Indexes precede all ALTER TABLE FKs');
+        Check(Pos('ADD CONSTRAINT UQ_migration_parents_code UNIQUE (code)', Plan) < AlterFK, 'Referenced UNIQUE precedes all ALTER TABLE FKs');
+        Check(Pos('FK_', Copy(Plan, AlterFK + 1, MaxInt)) > 0, 'Two FKs of the existing child are merged: one ALTER TABLE');
+        Check(RPos('ALTER TABLE migration_children ADD', Plan) = AlterFK, 'One ALTER TABLE for the FKs of one table');
         if not Cycle then
-          Check(Pos('ALTER TABLE migration_parents ADD', Plan) < Pos('FOREIGN KEY', Plan), 'Existing table columns precede all FKs')
+          Check(Pos('ALTER TABLE migration_parents ADD', Plan) < AlterFK, 'Existing table columns precede all FKs')
         else
-          Check(Pos('CREATE TABLE IF NOT EXISTS migration_parents', Plan) < Pos('FOREIGN KEY', Plan), 'Circular references: all tables precede FKs');
+        begin
+          Check(Pos('CREATE TABLE IF NOT EXISTS migration_parents', Plan) < AlterFK, 'Circular references: all tables precede ALTER TABLE FKs');
+          Check(Pos('CREATE TABLE IF NOT EXISTS migration_children', Plan) < Pos('CREATE TABLE IF NOT EXISTS migration_parents', Plan),
+            'Referenced table is created before the table that references it');
+          Check(Pos('ALTER TABLE migration_parents ADD CONSTRAINT FK_', Plan) = 0, 'FK to a PK of an earlier table is not in ALTER TABLE');
+          Check(Pos('CONSTRAINT FK_migration_parents', Plan) > 0, 'FK to a PK of an earlier table is inside the CREATE TABLE');
+        end;
         FK1 := TDDLBuilder.ForeignKeyDDL(Child.TableName, Child.ParentId, 'oracle');
         FK2 := TDDLBuilder.ForeignKeyDDL(Child.TableName, Child.OtherParentId, 'oracle');
         Check(FK1 <> FK2, 'Two references to the same table have distinct DDL');
@@ -215,6 +226,61 @@ begin
     end;
   end;
 end;
+
+procedure TestDialectCapabilities;
+const
+  Names: array[0..5] of string = ('mysql', 'postgresql', 'firebird', 'mssql', 'oracle', 'sqlite');
+  // Dialects that merge FKs of one table in a single ALTER TABLE.
+  MergeOn: array[0..5] of Boolean = (True, True, True, True, False, False);
+  // Dialects that put the FK of a new table inside its CREATE TABLE
+  // through the generic mechanism (SQLite has its own inline path).
+  InlineOn: array[0..5] of Boolean = (True, True, True, True, False, False);
+  Merged: array[0..5] of string = (
+    'ALTER TABLE t ADD CONSTRAINT a FOREIGN KEY (x) REFERENCES r(id), ADD CONSTRAINT b FOREIGN KEY (y) REFERENCES r(id)',
+    'ALTER TABLE t ADD CONSTRAINT a FOREIGN KEY (x) REFERENCES r(id), ADD CONSTRAINT b FOREIGN KEY (y) REFERENCES r(id)',
+    'ALTER TABLE t ADD CONSTRAINT a FOREIGN KEY (x) REFERENCES r(id), ADD CONSTRAINT b FOREIGN KEY (y) REFERENCES r(id)',
+    'ALTER TABLE t ADD CONSTRAINT a FOREIGN KEY (x) REFERENCES r(id), CONSTRAINT b FOREIGN KEY (y) REFERENCES r(id)',
+    '',
+    '');
+  Cols: array[0..4] of string = ('source_table', 'source_column', 'target_table',
+    'target_column', 'constraint_name');
+var
+  I, J: Integer;
+  Dialect: IDeltaDialect;
+  SQLText: string;
+  Clauses: TStringList;
+begin
+  Clauses := TStringList.Create;
+  try
+    Clauses.Add('CONSTRAINT a FOREIGN KEY (x) REFERENCES r(id)');
+    Clauses.Add('CONSTRAINT b FOREIGN KEY (y) REFERENCES r(id)');
+    for I := Low(Names) to High(Names) do
+    begin
+      Dialect := TDeltaORM.Dialect(Names[I]);
+      SQLText := Dialect.Introspector.AllForeignKeysSQL;
+      // Oracle stays off: no Oracle client in the runner (see report).
+      Check((SQLText <> '') = (Names[I] <> 'oracle'), Names[I] + ': bulk FK catalog query exists');
+      if SQLText <> '' then
+      for J := Low(Cols) to High(Cols) do
+        Check(Pos(Cols[J], SQLText) > 0, Names[I] + ': bulk FK catalog exposes ' + Cols[J]);
+      Check(Dialect.DDL.MergeForeignKeysPerTable = MergeOn[I], Names[I] + ': merge capability');
+      Check(Dialect.DDL.SupportsInlineForeignKeys = InlineOn[I], Names[I] + ': inline FK capability');
+      if MergeOn[I] then
+        Check(Dialect.DDL.MergeForeignKeyClauses('t', Clauses) = Merged[I],
+          Names[I] + ': merged ALTER TABLE syntax');
+    end;
+  finally
+    Clauses.Free;
+  end;
+  // Referential actions the servers accept (found on real SQL Server and Oracle).
+  Check(Pos('RESTRICT', TDeltaORM.Dialect('mssql').DDL.ForeignKeyDDL('t', 'a', 'r', 'id', fkRestrict, fkRestrict)) = 0,
+    'mssql: no RESTRICT keyword in FK DDL');
+  Check(Pos('ON DELETE NO ACTION', TDeltaORM.Dialect('mssql').DDL.ForeignKeyDDL('t', 'a', 'r', 'id', fkRestrict, fkNone)) > 0,
+    'mssql: restrict becomes NO ACTION');
+  Check(TDeltaORM.Dialect('mssql').DDL.MigrationTimestampColumnType = 'DATETIME2',
+    'mssql: migration timestamp is not rowversion');
+end;
+
 
 procedure TestExistingColumnFK;
 var
@@ -345,6 +411,7 @@ begin
 end;
 
 begin
+  TestDialectCapabilities;
   TestPlan;
   TestExistingColumnFK;
   TestSQLite;

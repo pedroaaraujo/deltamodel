@@ -24,6 +24,8 @@ type
     function FormatAutoIncrementColumn(AField: TDeltaField; const ASQLType: string;
       AIsPK: Boolean; const AServerInfo: TDeltaServerInfo): string; override;
   public
+    function MergeForeignKeysPerTable: Boolean; override;
+    function SupportsInlineForeignKeys: Boolean; override;
     function CreateTablePrefix: string; override;
     function CreateIndexPrefix(AUnique: Boolean): string; override;
     function ColumnTypeDDL(AField: TDeltaField;
@@ -34,6 +36,8 @@ type
   protected
     function IndexNamesSQL(const ATable: string): string; override;
     function ForeignKeysSQL(const ATable: string): string; override;
+  public
+    function AllForeignKeysSQL: string; override;
   end;
 
   TPostgreSQLDialect = class(TBaseDialect)
@@ -130,6 +134,26 @@ begin
     'JOIN pg_attribute ra ON ra.attrelid=rt.oid AND ra.attnum=c.confkey[1] ' +
     'WHERE c.contype=''f'' AND array_length(c.conkey,1)=1 ' +
     'AND t.relnamespace=current_schema()::regnamespace AND t.relname=' + QuotedStr(ATable);
+end;
+
+function TPostgreSQLDDLDialect.MergeForeignKeysPerTable: Boolean;
+begin
+  Result := True;
+end;
+
+function TPostgreSQLDDLDialect.SupportsInlineForeignKeys: Boolean;
+begin
+  Result := True;
+end;
+
+function TPostgreSQLIntrospector.AllForeignKeysSQL: string;
+begin
+  Result := 'SELECT t.relname AS source_table, a.attname AS source_column, rt.relname AS ' +
+    'target_table, ra.attname AS target_column, c.conname AS constraint_name FROM ' +
+    'pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_class rt ON ' +
+    'rt.oid=c.confrelid JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1] JOIN ' +
+    'pg_attribute ra ON ra.attrelid=rt.oid AND ra.attnum=c.confkey[1] WHERE c.contype=''f'' AND ' +
+    'array_length(c.conkey,1)=1 AND t.relnamespace=current_schema()::regnamespace';
 end;
 
 { TPostgreSQLDialect }

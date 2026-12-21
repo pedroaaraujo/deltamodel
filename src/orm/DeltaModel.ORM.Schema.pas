@@ -24,6 +24,9 @@ type
     { Table of each FForeignKeys item (same index); Objects = 1 when the FK
       targets the primary key of a registered model (indexed at creation). }
     FForeignKeyTables: TStringList;
+    { Referenced table of each FForeignKeys item (same index); filled only when
+      the planner needs it (existing table, or inline FK without FK-checks). }
+    FForeignKeyTargets: TStringList;
     { Existing single-column FKs as 'table|column|reftable|refcolumn' (lower). }
     FExistingFKs: TStringList;
     FExistingFKsLoaded: Boolean;
@@ -34,6 +37,8 @@ type
     FDatabaseVersion: Int64;
     FServerInfo: TDeltaServerInfo;
     procedure CreateTables;
+    procedure CollectForeignKeyFields(AModel: TDeltaModel; AFields: TList);
+    function TablesInCreationOrder: TList;
     procedure AlterTables;
     procedure CreateConstraints;
     procedure CreateForeignKeys;
@@ -73,6 +78,7 @@ begin
   FConstraints := TStringList.Create;
   FForeignKeys := TStringList.Create;
   FForeignKeyTables := TStringList.Create;
+  FForeignKeyTargets := TStringList.Create;
   FExistingFKs := TStringList.Create;
   FCreateStatements := TStringList.Create;
   FSQL := TStringList.Create;
@@ -92,9 +98,108 @@ begin
   FConstraints.Free;
   FForeignKeys.Free;
   FForeignKeyTables.Free;
+  FForeignKeyTargets.Free;
   FExistingFKs.Free;
   FCreateStatements.Free;
   inherited Destroy;
+end;
+
+procedure TDeltaORMSchema.CollectForeignKeyFields(AModel: TDeltaModel;
+  AFields: TList);
+var
+  J, Count: Integer;
+  Props: PPropList;
+  Value: TObject;
+begin
+  Count := GetPropList(AModel.ClassInfo, tkProperties, nil);
+  if Count = 0 then
+    Exit;
+  GetMem(Props, Count * SizeOf(Pointer));
+  try
+    GetPropList(AModel.ClassInfo, tkProperties, Props, False);
+    for J := 0 to Count - 1 do
+    begin
+      if (Props^[J]^.PropType^.Kind <> tkClass) or (Props^[J]^.GetProc = nil) then
+        Continue;
+      Value := GetObjectProp(AModel, Props^[J]);
+      if (Value is TDeltaField) and (not TDeltaField(Value).IsVirtual) and
+         (TDeltaField(Value).ForeignKey.ReferencesTable <> nil) then
+        AFields.Add(Value);
+    end;
+  finally
+    FreeMem(Props);
+  end;
+end;
+
+{ New models, referenced tables first, so that a dialect without a session
+  switch for FK validation can declare the FK inside the CREATE TABLE. Only
+  FKs to the primary key of another new model count as dependencies; a cycle
+  is broken where it is found and that FK stays in ALTER TABLE. }
+function TDeltaORMSchema.TablesInCreationOrder: TList;
+var
+  NewModels: TList;
+  State: array of Byte;
+  DDL: IDeltaDDLDialect;
+  I: Integer;
+
+  function IndexOfClass(AClass: TClass): Integer;
+  var
+    K: Integer;
+  begin
+    for K := 0 to NewModels.Count - 1 do
+      if TDeltaModel(NewModels[K]).ClassType = AClass then
+        Exit(K);
+    Result := -1;
+  end;
+
+  procedure Visit(AIndex: Integer);
+  var
+    K, T: Integer;
+    Fields: TList;
+    Field: TDeltaField;
+  begin
+    State[AIndex] := 1;
+    Fields := TList.Create;
+    try
+      CollectForeignKeyFields(TDeltaModel(NewModels[AIndex]), Fields);
+      for K := 0 to Fields.Count - 1 do
+      begin
+        Field := TDeltaField(Fields[K]);
+        if not ReferencesPrimaryKey(Field) then
+          Continue;
+        T := IndexOfClass(Field.ForeignKey.ReferencesTable);
+        if (T >= 0) and (State[T] = 0) then
+          Visit(T);
+      end;
+    finally
+      Fields.Free;
+    end;
+    State[AIndex] := 2;
+    Result.Add(NewModels[AIndex]);
+  end;
+
+begin
+  DDL := FConnection.Dialect.DDL;
+  Result := TList.Create;
+  NewModels := TList.Create;
+  try
+    for I := 0 to Pred(FModels.Count) do
+      if FDBTables.IndexOf(FModels.Items[I].TableName) = -1 then
+        NewModels.Add(FModels.Items[I]);
+    if (not DDL.SupportsInlineForeignKeys) or (DDL.ForeignKeyChecksSQL(False) <> '') then
+    begin
+      Result.Assign(NewModels);
+      Exit;
+    end;
+    SetLength(State, NewModels.Count);
+    for I := 0 to NewModels.Count - 1 do
+      State[I] := 0;
+    for I := 0 to NewModels.Count - 1 do
+      if State[I] = 0 then
+        Visit(I);
+  finally
+    NewModels.Free;
+  end;
 end;
 
 procedure TDeltaORMSchema.CreateTables;
@@ -102,16 +207,19 @@ var
   I: Integer;
   Obj: TDeltaModel;
   DDL: IDeltaDDLDialect;
+  Order: TList;
 begin
   DDL := FConnection.Dialect.DDL;
-  for I := 0 to Pred(FModels.Count) do
-  begin
-    Obj := FModels.Items[I];
-    if FDBTables.IndexOf(Obj.TableName) > -1 then
-      Continue;
-
-    FCreateStatements.AddObject(Obj.TableName, TObject(PtrInt(
-      FSQL.Add(TDDLBuilder.CreateTableAndFields(Obj, FConstraints, DDL, False, FServerInfo)))));
+  Order := TablesInCreationOrder;
+  try
+    for I := 0 to Pred(Order.Count) do
+    begin
+      Obj := TDeltaModel(Order[I]);
+      FCreateStatements.AddObject(Obj.TableName, TObject(PtrInt(
+        FSQL.Add(TDDLBuilder.CreateTableAndFields(Obj, FConstraints, DDL, False, FServerInfo)))));
+    end;
+  finally
+    Order.Free;
   end;
 end;
 
@@ -171,9 +279,11 @@ var
   DDL: IDeltaDDLDialect;
   Intro: IDeltaSchemaIntrospector;
   RefTable: string;
+  NeedTargets: Boolean;
 begin
   DDL := FConnection.Dialect.DDL;
   Intro := FConnection.Dialect.Introspector;
+  NeedTargets := DDL.SupportsInlineForeignKeys and (DDL.ForeignKeyChecksSQL(False) = '');
 
   for I := 0 to FModels.Count - 1 do
   begin
@@ -199,9 +309,11 @@ begin
         if Field.IsVirtual or (Field.ForeignKey.ReferencesTable = nil) then
           Continue;
 
+        RefTable := '';
+        if (FDBTables.IndexOf(Obj.TableName) > -1) or NeedTargets then
+          RefTable := TDDLBuilder.ReferencedTableName(Field);
         if FDBTables.IndexOf(Obj.TableName) > -1 then
         begin
-          RefTable := TDDLBuilder.ReferencedTableName(Field);
           if ForeignKeyAlreadyExists(Obj.TableName, Field.FieldName,
                RefTable, Field.ForeignKey.ReferencesField) then
             Continue;
@@ -213,6 +325,7 @@ begin
             [FConnection.Dialect.Name, Obj.TableName, Field.FieldName]);
 
         FForeignKeys.Add(TDDLBuilder.ForeignKeyDDL(Obj.TableName, Field, DDL));
+        FForeignKeyTargets.Add(RefTable);
         FForeignKeyTables.AddObject(Obj.TableName,
           TObject(PtrInt(Ord(ReferencesPrimaryKey(Field)))));
       end;
@@ -311,28 +424,41 @@ end;
 procedure TDeltaORMSchema.AppendForeignKeyStatements;
 var
   DDL: IDeltaDDLDialect;
-  Pending, Tables: TStringList;
-  I, J, Idx, P, FirstCreate, LastCreate: Integer;
+  Pending, Tables, Clauses: TStringList;
+  I, J, Idx, P, FirstCreate, LastCreate, TargetIdx: Integer;
   Prefix, Stmt, CreateSQL, OffSQL: string;
 begin
   DDL := FConnection.Dialect.DDL;
   OffSQL := DDL.ForeignKeyChecksSQL(False);
   Pending := TStringList.Create;
   Tables := TStringList.Create;
+  Clauses := TStringList.Create;
   try
     // 1) Table created in this run: its FKs go inside its own CREATE TABLE
-    //    (no ALTER, no table rebuild). Needs FK validation off while the
-    //    tables are created, because a referenced table may come later.
-    //    Only FKs to a primary key: any other target column is indexed by a
-    //    later statement, and the server rejects an FK to an unindexed column.
+    //    (no ALTER, no table rebuild). Only FKs to a primary key: any other
+    //    target column is indexed by a later statement, and the server rejects
+    //    an FK to an unindexed column.
+    //    With a session switch (MySQL) validation is off while the tables are
+    //    created, because a referenced table may come later. Without it, the
+    //    tables were created in dependency order and only an FK whose target
+    //    already exists (or is the table itself) goes inline; cycles stay in
+    //    ALTER TABLE.
     FirstCreate := MaxInt;
     LastCreate := -1;
     for I := 0 to FForeignKeys.Count - 1 do
     begin
       Idx := -1;
-      if (OffSQL <> '') and DDL.MergeForeignKeysPerTable and
+      if DDL.SupportsInlineForeignKeys and
          (PtrInt(FForeignKeyTables.Objects[I]) = 1) then
         Idx := FCreateStatements.IndexOf(FForeignKeyTables[I]);
+      if (Idx >= 0) and (OffSQL = '') then
+      begin
+        TargetIdx := FCreateStatements.IndexOf(FForeignKeyTargets[I]);
+        if not (SameText(FForeignKeyTargets[I], FForeignKeyTables[I]) or
+                (FDBTables.IndexOf(FForeignKeyTargets[I]) > -1) or
+                ((TargetIdx >= 0) and (TargetIdx < Idx))) then
+          Idx := -1;
+      end;
       Prefix := 'ALTER TABLE ' + FForeignKeyTables[I] + ' ADD ';
       if (Idx < 0) or (Copy(FForeignKeys[I], 1, Length(Prefix)) <> Prefix) then
       begin
@@ -353,7 +479,7 @@ begin
       if J > LastCreate then
         LastCreate := J;
     end;
-    if LastCreate >= 0 then
+    if (LastCreate >= 0) and (OffSQL <> '') then
     begin
       FSQL.Insert(LastCreate + 1, DDL.ForeignKeyChecksSQL(True));
       FSQL.Insert(FirstCreate, OffSQL);
@@ -370,23 +496,27 @@ begin
         Tables.Add(FForeignKeyTables[PtrInt(Pending.Objects[I])]);
     for I := 0 to Tables.Count - 1 do
     begin
-      Prefix := 'ALTER TABLE ' + Tables[I] + ' ';
+      Prefix := 'ALTER TABLE ' + Tables[I] + ' ADD ';
       Stmt := '';
+      Clauses.Clear;
       for J := 0 to Pending.Count - 1 do
       begin
         if FForeignKeyTables[PtrInt(Pending.Objects[J])] <> Tables[I] then
           Continue;
         if Stmt = '' then
-          Stmt := Pending[J]
-        else if Copy(Pending[J], 1, Length(Prefix)) = Prefix then
-          Stmt := Stmt + ', ' + Copy(Pending[J], Length(Prefix) + 1, MaxInt)
+          Stmt := Pending[J];
+        if Copy(Pending[J], 1, Length(Prefix)) = Prefix then
+          Clauses.Add(Copy(Pending[J], Length(Prefix) + 1, MaxInt))
         else
           raise Exception.CreateFmt('%s: unexpected foreign key DDL for table %s: %s',
             [FConnection.Dialect.Name, Tables[I], Pending[J]]);
       end;
+      if Clauses.Count > 1 then
+        Stmt := DDL.MergeForeignKeyClauses(Tables[I], Clauses);
       FSQL.Add(Stmt);
     end;
   finally
+    Clauses.Free;
     Tables.Free;
     Pending.Free;
   end;
@@ -440,7 +570,7 @@ begin
       'version ' + VersionType + ' NOT NULL PRIMARY KEY, ' +
       'migration_name VARCHAR(255) NOT NULL, ' +
       'checksum VARCHAR(64) NOT NULL, ' +
-      'applied_at TIMESTAMP NOT NULL)');
+      'applied_at ' + FConnection.Dialect.DDL.MigrationTimestampColumnType + ' NOT NULL)');
     Exit;
   end;
 
@@ -524,6 +654,7 @@ begin
   FConstraints.Clear;
   FForeignKeys.Clear;
   FForeignKeyTables.Clear;
+  FForeignKeyTargets.Clear;
   FExistingFKs.Clear;
   FExistingFKsLoaded := False;
   FCreateStatements.Clear;

@@ -108,10 +108,21 @@ type
     { True when several FKs of one table can be added in a single ALTER TABLE
       ('ALTER TABLE t ADD CONSTRAINT a ..., ADD CONSTRAINT b ...'). }
     function MergeForeignKeysPerTable: Boolean;
+    { Single statement that adds every clause (each 'CONSTRAINT n FOREIGN KEY
+      ...') to ATable; only called when MergeForeignKeysPerTable is True. The
+      syntax differs per DBMS (repeated ADD, a single ADD, ADD (...)). }
+    function MergeForeignKeyClauses(const ATable: string; AClauses: TStrings): string;
+    { True when the FK of a table created in this run, aimed at the primary
+      key of a registered model, may go inside its own CREATE TABLE. Without
+      ForeignKeyChecksSQL the planner creates tables in dependency order and
+      keeps the other FKs (cycles, non-PK targets) in ALTER TABLE. }
+    function SupportsInlineForeignKeys: Boolean;
     { Session statement that turns FK validation on/off; '' when unsupported. }
     function ForeignKeyChecksSQL(AEnabled: Boolean): string;
     function SanitizeIdentifier(const AName: string): string;
     function MigrationVersionColumnType: string;
+    { Column type of deltamodel_schema_migrations.applied_at. }
+    function MigrationTimestampColumnType: string;
     function ColumnTypeDDL(AField: TDeltaField;
       const AServerInfo: TDeltaServerInfo): string;
     function PrimitiveColumnTypeDDL(AKind: TTypeKind;

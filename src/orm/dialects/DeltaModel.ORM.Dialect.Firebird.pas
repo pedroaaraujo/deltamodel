@@ -28,6 +28,8 @@ type
   private
     function EffectiveMajor(const AServerInfo: TDeltaServerInfo): Integer;
   public
+    function MergeForeignKeysPerTable: Boolean; override;
+    function SupportsInlineForeignKeys: Boolean; override;
     function OnRestrictClause: string; override;
     function RequiresCommitAfterInfraDDL: Boolean; override;
     function ColumnTypeDDL(AField: TDeltaField;
@@ -45,6 +47,7 @@ type
     function IndexNamesSQL(const ATable: string): string; override;
     function ForeignKeysSQL(const ATable: string): string; override;
   public
+    function AllForeignKeysSQL: string; override;
     function DetectServerInfo(AConn: IDeltaConnection): TDeltaServerInfo; override;
   end;
 
@@ -258,6 +261,29 @@ begin
     'SELECT RDB$GET_CONTEXT(''SYSTEM'', ''ENGINE_VERSION'') FROM RDB$DATABASE'));
   Result.VersionString := Trim(VerStr);
   Result.MajorVersion := TFirebirdDialect.ParseMajorVersion(Result.VersionString);
+end;
+
+function TFirebirdDDLDialect.MergeForeignKeysPerTable: Boolean;
+begin
+  Result := True;
+end;
+
+function TFirebirdDDLDialect.SupportsInlineForeignKeys: Boolean;
+begin
+  Result := True;
+end;
+
+function TFirebirdIntrospector.AllForeignKeysSQL: string;
+begin
+  Result := 'SELECT TRIM(c.RDB$RELATION_NAME) AS source_table, TRIM(s.RDB$FIELD_NAME) AS ' +
+    'source_column, TRIM(p.RDB$RELATION_NAME) AS target_table, TRIM(ps.RDB$FIELD_NAME) AS ' +
+    'target_column, TRIM(c.RDB$CONSTRAINT_NAME) AS constraint_name FROM ' +
+    'RDB$RELATION_CONSTRAINTS c JOIN RDB$REF_CONSTRAINTS r ON ' +
+    'r.RDB$CONSTRAINT_NAME=c.RDB$CONSTRAINT_NAME JOIN RDB$RELATION_CONSTRAINTS p ON ' +
+    'p.RDB$CONSTRAINT_NAME=r.RDB$CONST_NAME_UQ JOIN RDB$INDEX_SEGMENTS s ON ' +
+    's.RDB$INDEX_NAME=c.RDB$INDEX_NAME JOIN RDB$INDEX_SEGMENTS ps ON ' +
+    'ps.RDB$INDEX_NAME=p.RDB$INDEX_NAME AND ps.RDB$FIELD_POSITION=s.RDB$FIELD_POSITION WHERE ' +
+    'c.RDB$CONSTRAINT_TYPE=''FOREIGN KEY''';
 end;
 
 { TFirebirdDialect }

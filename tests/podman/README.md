@@ -22,7 +22,26 @@ ficam no diretório `/tmp/deltamodel-podman.*` informado ao final.
 | MySQL | `docker.io/library/mysql:8.4` | `MYSQL_IMAGE` |
 | Firebird moderno | `docker.io/firebirdsql/firebird:5.0.4-bookworm` | `FIREBIRD_IMAGE` |
 | Firebird legado | `docker.io/jacobalberty/firebird:v2.5.9-sc` | `FIREBIRD_LEGACY_IMAGE` |
+| SQL Server | `mcr.microsoft.com/mssql/server:2022-latest` (opcional) | `MSSQL_IMAGE` |
 | SQLite | Biblioteca do Debian Bookworm no runner | Containerfile |
+
+Servidores iniciados: `DM_SERVERS` (padrão `postgres mysql firebird`). SQL Server
+é pesado (cerca de 2 GB) e só sobe quando pedidos, por exemplo
+`DM_SERVERS="mssql" TEST_BACKENDS="mssql" ./tests/podman/run.sh`. O SQL Server
+usa o usuário `sa` com a senha descartável de teste e a base `master`. Sem portas publicadas.
+O runner instala o FreeTDS (`mssqlconn`). Oracle não é coberto: o
+`oracleconnection` do FPC não carregou o Instant Client no runner.
+
+Variáveis do runner: `TEST_BACKENDS` (backends testados, padrão
+`postgresql mysql firebird sqlite`), `DM_SKIP_LEGACY=1` (não sobe o Firebird
+2.5), `DELTAMODEL_TEST_WAIT` (segundos esperando o servidor aceitar conexão,
+padrão 30; SQL Server pede 300), `SKIP_TESTS=1` (só o benchmark).
+
+Benchmark do PrepareDB (80 modelos encadeados por FK): `RUN_BENCH=1`. Para
+comparar com uma revisão antiga, monte a árvore dela em `BENCH_BEFORE_DIR`
+(`git worktree add /tmp/dm-antes <commit>`). Use `DELTAMODEL_PROFILE=1` para o
+perfil por fase. Exemplo:
+`RUN_BENCH=1 SKIP_TESTS=1 BENCH_BEFORE_DIR=/tmp/dm-antes ./tests/podman/run.sh`.
 
 O MySQL é testado com o servidor MySQL real. O conector SQLDB MySQL 5.7 usa
 `libmariadb.so.3`, desativando somente a verificação de versão da biblioteca
@@ -40,7 +59,10 @@ arquivado [jacobalberty/firebird-docker](https://github.com/jacobalberty/firebir
 - `test_migrations`: planejamento de migrations e regressões SQLite.
 - `test_autoincrement`: testes unitários de SQL para SQLite, PostgreSQL, MySQL
   e Firebird 2/3/4/5, parsing da versão, nomes longos e colunas existentes.
-- `test_migrations_integration`: migrations e constraints executadas nos bancos.
+- `test_migrations_integration`: migrations e constraints executadas nos bancos,
+  inclusive FK inline em tabela nova (ordem topológica), FKs de tabela existente
+  num único ALTER, catálogo de FKs em lote e rejeição de órfãos.
+- `bench_preparedb`: tempo do PrepareDB em banco vazio e já preparado.
 - `test_autoincrement_integration`: criação e adição de campo auto incremento,
   inserções pelo ORM, retorno de ID, valores explícitos e idempotência. Inspeciona
   os catálogos Firebird para distinguir generator/trigger de identity interna.

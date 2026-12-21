@@ -2,7 +2,7 @@ program test_migrations_integration;
 {$mode ObjFPC}{$H+}
 uses
   cthreads, cwstring, Classes, SysUtils, StrUtils, Variants, SQLDB,
-  sqlite3conn, pqconnection, ibconnection, mysql57conn, mysql57dyn,
+  sqlite3conn, pqconnection, ibconnection, mysql57conn, mysql57dyn, mssqlconn, oracleconnection,
   DeltaModel, DeltaModel.Fields,
   DeltaModel.ORM.Types, DeltaModel.ORM.Interfaces, DeltaModel.ORM.Registry,
   DeltaModel.ORM.Dialects, DeltaModel.ORM.Driver.SQLDB, DatabaseURLParser, DeltaModel.ORM.Schema;
@@ -49,6 +49,37 @@ type
     property ParentId: TDFIntNull read FParentId write FParentId;
     property OtherId: TDFIntNull read FOtherId write FOtherId;
   end;
+  { Chain of new tables, registered in reverse order (referencing first). }
+  TNodeA = class(TDeltaModel)
+  private
+    FId: TDFIntRequired;
+    FUp: TDFIntNull;
+  public
+    procedure AfterConstruction; override;
+  published
+    property Id: TDFIntRequired read FId write FId;
+    property Up: TDFIntNull read FUp write FUp;
+  end;
+  TNodeB = class(TDeltaModel)
+  private
+    FId: TDFIntRequired;
+    FAId: TDFIntNull;
+  public
+    procedure AfterConstruction; override;
+  published
+    property Id: TDFIntRequired read FId write FId;
+    property AId: TDFIntNull read FAId write FAId;
+  end;
+  TNodeC = class(TDeltaModel)
+  private
+    FId: TDFIntRequired;
+    FBId: TDFIntNull;
+  public
+    procedure AfterConstruction; override;
+  published
+    property Id: TDFIntRequired read FId write FId;
+    property BId: TDFIntNull read FBId write FBId;
+  end;
 var
   Scenario: string;
   Checks: Integer;
@@ -73,6 +104,24 @@ begin
   if not Condition then raise Exception.Create(Scenario + ': ' + Msg);
   Inc(Checks);
   WriteLn('[PASS] ', Scenario, ': ', Msg);
+end;
+
+{ SQL Server rejects two cascading FKs between the same tables and Oracle has
+  no ON UPDATE: those two use plain restrict semantics. }
+function RefDelete: TForeignKeyEvent;
+begin
+  if SameText(Conn.Dialect.Name, 'MSSQL') or SameText(Conn.Dialect.Name, 'Oracle') then
+    Result := fkNone
+  else
+    Result := fkRestrict;
+end;
+
+function RefUpdate: TForeignKeyEvent;
+begin
+  if SameText(Conn.Dialect.Name, 'MSSQL') or SameText(Conn.Dialect.Name, 'Oracle') then
+    Result := fkNone
+  else
+    Result := fkCascade;
 end;
 
 procedure TParent.AfterConstruction;
@@ -104,10 +153,93 @@ begin
   Id.FieldName := 'id';
   Id.DBOptions := [dboPrimaryKey];
   ParentId.FieldName := 'parent_id';
-  ParentId.ForeignKey.References(TParent, 'code');
+  ParentId.ForeignKey.References(TParent, 'code', RefDelete, RefUpdate);
   OtherId.FieldName := 'other_id';
-  OtherId.ForeignKey.References(TParent, 'code');
+  OtherId.ForeignKey.References(TParent, 'code', RefDelete, RefUpdate);
   if Scenario = 'indexed' then ParentId.IsIndexed := True;
+end;
+
+procedure TNodeA.AfterConstruction;
+begin
+  inherited;
+  TableName := 'dm_' + Scenario + '_a';
+  Id.FieldName := 'id';
+  Id.DBOptions := [dboPrimaryKey];
+  Up.FieldName := 'up';
+  // Self reference in a table created in this run.
+  if Scenario = 'chain' then Up.ForeignKey.References(TNodeA, 'id', fkNone, fkNone);
+end;
+
+procedure TNodeB.AfterConstruction;
+begin
+  inherited;
+  TableName := 'dm_' + Scenario + '_b';
+  Id.FieldName := 'id';
+  Id.DBOptions := [dboPrimaryKey];
+  AId.FieldName := 'a_id';
+  AId.ForeignKey.References(TNodeA, 'id', fkNone, fkNone);
+end;
+
+procedure TNodeC.AfterConstruction;
+begin
+  inherited;
+  TableName := 'dm_' + Scenario + '_c';
+  Id.FieldName := 'id';
+  Id.DBOptions := [dboPrimaryKey];
+  BId.FieldName := 'b_id';
+  BId.ForeignKey.References(TNodeB, 'id', fkNone, fkNone);
+end;
+
+function IsFKViolation(const Msg: string): Boolean;
+begin
+  // PostgreSQL, MySQL, Firebird and SQL Server say FOREIGN KEY; Oracle only
+  // gives ORA-02291 (insert) or ORA-02298 (cannot validate an added FK).
+  Result := (Pos('FOREIGN KEY', UpperCase(Msg)) > 0) or (Pos('ORA-02291', Msg) > 0) or
+    (Pos('ORA-02298', Msg) > 0);
+end;
+
+{ Statements of the plan that start with 'ALTER TABLE <table> ADD' and create
+  an FK: number of statements and number of FK clauses in them. }
+procedure CountAlterFK(SQL: TStrings; const TableName: string;
+  out Statements, Clauses: Integer);
+var
+  I, P: Integer;
+  S: string;
+begin
+  Statements := 0;
+  Clauses := 0;
+  for I := 0 to SQL.Count - 1 do
+  begin
+    S := SQL[I];
+    if (Pos('ALTER TABLE ' + TableName + ' ADD', S) <> 1) or (Pos('FOREIGN KEY', S) = 0) then
+      Continue;
+    Inc(Statements);
+    P := Pos('FOREIGN KEY', S);
+    while P > 0 do
+    begin
+      Inc(Clauses);
+      P := PosEx('FOREIGN KEY', S, P + 1);
+    end;
+  end;
+end;
+
+{ Reads the bulk FK catalog of the dialect, as the planner does. }
+function BulkCatalogHas(const ATable, AColumn, ARefTable, ARefColumn: string): Boolean;
+var
+  RS: IDeltaResultSet;
+begin
+  Result := False;
+  RS := Conn.ExecuteQuery(Conn.Dialect.Introspector.AllForeignKeysSQL);
+  try
+    while RS.Next do
+      if SameText(RS.AsString('source_table'), ATable) and
+         SameText(RS.AsString('source_column'), AColumn) and
+         SameText(RS.AsString('target_table'), ARefTable) and
+         SameText(RS.AsString('target_column'), ARefColumn) and
+         (RS.AsString('constraint_name') <> '') then
+        Result := True;
+  finally RS.Close; end;
+  Conn.Commit;
 end;
 
 function InlineFKInCreate(SQL: TStrings; const TableName: string): Boolean;
@@ -122,19 +254,25 @@ begin
   Stmt := Copy(Text, P, MaxInt);
   P := Pos(';', Stmt);
   if P > 0 then Stmt := Copy(Stmt, 1, P);
-  Result := Pos('CONSTRAINT FK_', Stmt) > 0;
+  // SQLite writes the FK unnamed; the others use the canonical FK_ name.
+  Result := (Pos('FOREIGN KEY', Stmt) > 0) and
+    (SameText(Conn.Dialect.Name, 'SQLite') or (Pos('CONSTRAINT FK_', Stmt) > 0));
 end;
 
 procedure RunScenario(const Name: string);
 var
   Schema: TDeltaORMSchema;
   ParentName, ChildName, Extra, Plan: string;
-  Failed, IsSQLite: Boolean;
+  Failed, IsSQLite, Merge, InlineNew, HasOff: Boolean;
+  Stmts, Clauses: Integer;
   Version: Int64;
   RS: IDeltaResultSet;
 begin
   Scenario := Name;
   IsSQLite := SameText(Conn.Dialect.Name, 'SQLite');
+  Merge := Conn.Dialect.DDL.MergeForeignKeysPerTable;
+  InlineNew := Conn.Dialect.DDL.SupportsInlineForeignKeys;
+  HasOff := Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '';
   WriteLn('SCENARIO ', Name);
   ParentName := 'dm_' + Name + '_parent';
   ChildName := 'dm_' + Name + '_child';
@@ -188,7 +326,7 @@ begin
       end;
       if (Name = 'inlinefail') or (Name = 'rbfail') then
       begin
-        if IsSQLite then Exit;
+        if not HasOff then Exit;
         Failed := False;
         try Schema.PrepareDB(True);
         except on E: Exception do begin
@@ -196,7 +334,9 @@ begin
           if Name = 'rbfail' then
           begin
             Check(Pos('rollback boom', E.Message) > 0, 'rollback failure is reported in the message');
-            Check(Pos('errno: 150', E.Message) > 0, 'original error is preserved');
+            // MariaDB reports errno 150; MySQL 8 names the incompatible columns.
+            Check((Pos('errno: 150', E.Message) > 0) or (Pos('incompatible', E.Message) > 0),
+              'original error is preserved');
             Check(E.ClassName <> 'Exception', 'original exception class is preserved');
           end;
         end; end;
@@ -211,10 +351,10 @@ begin
         Version := Conn.ExecuteScalar('SELECT MAX(version) FROM deltamodel_schema_migrations');
         Failed := False;
         try Schema.PrepareDB(True);
-        except on E: Exception do begin Failed := Pos('FOREIGN KEY', UpperCase(E.Message)) > 0; WriteLn('Expected FK error: ', E.Message); end; end;
+        except on E: Exception do begin Failed := IsFKViolation(E.Message); WriteLn('Expected FK error: ', E.Message); end; end;
         Check(Failed, 'orphan data prevents FK creation');
         Check(Int64(Conn.ExecuteScalar('SELECT MAX(version) FROM deltamodel_schema_migrations')) = Version, 'failed migration does not record success');
-        if Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '' then
+        if HasOff then
           Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
             'FK validation is on after a failed PrepareDB');
         Exit;
@@ -228,39 +368,52 @@ begin
           Check(Pos('ALTER TABLE ' + ParentName + ' ADD ', Plan) < Pos('FOREIGN KEY', Plan), 'new target column precedes FK');
         if Name = 'legacy' then
           Check(Pos('FOREIGN KEY (parent_id)', Plan) = 0, 'legacy FK not duplicated');
-        if Conn.Dialect.DDL.MergeForeignKeysPerTable then
+        // Child FKs target parent.code (UNIQUE, not the PK): they stay in
+        // ALTER TABLE, after the index that makes them valid; one statement
+        // per table when the dialect merges them.
+        if (Name = 'fresh') or (Name = 'indexed') or (Name = 'existing') then
         begin
-          // Child FKs target parent.code (UNIQUE, not the PK): they must stay
-          // in ALTER TABLE, after the index that makes them valid.
-          if (Name = 'fresh') or (Name = 'indexed') then
-            Check(Pos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan) > 0,
-              'FK to a non-PK column stays in ALTER TABLE');
-          // In 'cycle', parent.code targets child.id (the PK): inline.
-          if Name = 'cycle' then
+          CountAlterFK(Schema.SQL, ChildName, Stmts, Clauses);
+          Check(Clauses = 2, 'FKs to a non-PK column stay in ALTER TABLE');
+          if Merge then
+            Check(Stmts = 1, 'FKs of one table merged in one ALTER TABLE')
+          else
+            Check(Stmts = 2, 'FKs of one table stay in one ALTER TABLE each');
+        end;
+        // In 'cycle', parent.code targets child.id (the PK), child is created first.
+        if Name = 'cycle' then
+        begin
+          CountAlterFK(Schema.SQL, ParentName, Stmts, Clauses);
+          if InlineNew then
           begin
-            Check(Pos('ALTER TABLE ' + ParentName + ' ADD CONSTRAINT FK_', Plan) = 0,
-              'FK of a new table to a PK is not in ALTER TABLE');
+            Check(Clauses = 0, 'FK of a new table to a PK is not in ALTER TABLE');
             Check(InlineFKInCreate(Schema.SQL, ParentName),
               'CREATE TABLE of the parent contains CONSTRAINT FK_');
-          end;
-          if Name = 'existing' then
-            Check(Pos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan) =
-              RPos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan),
-              'FKs of an existing table merged in one ALTER TABLE');
+            Check(Pos(ChildName + ' ', Plan) < Pos(ParentName + ' ', Plan),
+              'referenced table is created before the table that references it');
+          end
+          else
+            Check(Clauses = 1, 'dialect without inline FK keeps the FK in ALTER TABLE');
         end;
       end;
       Schema.PrepareDB(True);
       Check(Schema.DatabaseVersion > 0, 'migration recorded after successful DDL');
-      if Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '' then
+      if HasOff then
         Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
           'FK validation is on again after PrepareDB');
+      Conn.Commit;
+      if Name <> 'cycle' then
+      begin
+        Check(BulkCatalogHas(ChildName, 'parent_id', ParentName, 'code'),
+          'bulk FK catalog lists the FK parent_id');
+        Check(BulkCatalogHas(ChildName, 'other_id', ParentName, 'code'),
+          'bulk FK catalog lists the FK other_id');
+      end;
       if Name = 'cycle' then
       begin
-        if Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '' then
-          Check(Int64(Conn.ExecuteScalar(
-            'SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS ' +
-            'WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ''' + ParentName + '''')) = 1,
-            'inline FK exists in the catalog');
+        Check(BulkCatalogHas(ParentName, 'code', ChildName, 'id'), 'bulk FK catalog lists the inline FK');
+        Check(Conn.Dialect.Introspector.ForeignKeyExists(Conn, ParentName, 'code', ChildName, 'id'),
+          'per-table FK catalog lists the inline FK');
         if IsSQLite then
           Check(Integer(Conn.ExecuteScalar('PRAGMA foreign_keys')) = 1,
             'SQLite enforces foreign keys in the cycle scenario');
@@ -273,7 +426,7 @@ begin
           Conn.Commit;
         except
           on E: Exception do begin
-            Failed := Pos('FOREIGN KEY', UpperCase(E.Message)) > 0;
+            Failed := IsFKViolation(E.Message);
             if Conn.TransactionActive then Conn.Rollback;
             WriteLn('Expected FK error: ', E.Message);
           end;
@@ -291,7 +444,7 @@ begin
           Conn.Commit;
         except
           on E: Exception do begin
-            Failed := Pos('FOREIGN KEY', UpperCase(E.Message)) > 0;
+            Failed := IsFKViolation(E.Message);
             if Conn.TransactionActive then Conn.Rollback;
             WriteLn('Expected FK error: ', E.Message);
           end;
@@ -314,9 +467,112 @@ begin
   end;
 end;
 
+procedure RunNodeScenario(const Name: string);
+var
+  Schema: TDeltaORMSchema;
+  A, B, C, Plan: string;
+  InlineNew, IsSQLite, Failed, HasOff: Boolean;
+  Stmts, Clauses, StmtsB, ClausesB: Integer;
+  Version: Int64;
+begin
+  Scenario := Name;
+  IsSQLite := SameText(Conn.Dialect.Name, 'SQLite');
+  InlineNew := Conn.Dialect.DDL.SupportsInlineForeignKeys;
+  HasOff := Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '';
+  WriteLn('SCENARIO ', Name);
+  A := 'dm_' + Name + '_a';
+  B := 'dm_' + Name + '_b';
+  C := 'dm_' + Name + '_c';
+  if Name = 'extarget' then
+  begin
+    // The referenced table already exists: the FK of the new table is inline.
+    Conn.ExecuteDirect('CREATE TABLE ' + A + ' (id INTEGER NOT NULL PRIMARY KEY, up INTEGER)');
+    Conn.Commit;
+  end;
+  Schema := TDeltaORMSchema.Create(Conn);
+  try
+    try
+      // Referencing tables first: the planner must order the CREATE TABLEs.
+      Schema.RegisterModel(TNodeC);
+      Schema.RegisterModel(TNodeB);
+      Schema.RegisterModel(TNodeA);
+      Schema.PrepareDB(False);
+      Plan := Schema.SQL.Text;
+      CountAlterFK(Schema.SQL, C, Stmts, Clauses);
+      CountAlterFK(Schema.SQL, B, StmtsB, ClausesB);
+      if InlineNew or IsSQLite then
+      begin
+        Check((Clauses = 0) and (ClausesB = 0), 'FKs to the PK of a table created before are not in ALTER TABLE');
+        Check(Pos('ADD CONSTRAINT FK_', Plan) = 0, 'the plan has no ALTER TABLE ... ADD CONSTRAINT FK_');
+        Check(InlineFKInCreate(Schema.SQL, C) and InlineFKInCreate(Schema.SQL, B),
+          'FKs are inside the CREATE TABLE');
+        if (not IsSQLite) and (Name = 'chain') and (not HasOff) then
+        begin
+          Check((Pos(A + ' ', Plan) < Pos(B + ' ', Plan)) and (Pos(B + ' ', Plan) < Pos(C + ' ', Plan)),
+            'CREATE TABLEs are in dependency order');
+        end;
+        if (not IsSQLite) and (Name = 'chain') then
+          Check(InlineFKInCreate(Schema.SQL, A), 'self reference is inside the CREATE TABLE');
+      end
+      else
+        Check((Clauses = 1) and (ClausesB = 1), 'dialect without inline FK uses ALTER TABLE');
+      Schema.PrepareDB(True);
+      Check(Schema.DatabaseVersion > 0, 'migration recorded');
+      if HasOff then
+        Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
+          'FK validation is on again after PrepareDB');
+      Check(BulkCatalogHas(B, 'a_id', A, 'id'), 'bulk FK catalog lists b.a_id');
+      Check(BulkCatalogHas(C, 'b_id', B, 'id'), 'bulk FK catalog lists c.b_id');
+      if Name = 'chain' then
+        Check(BulkCatalogHas(A, 'up', A, 'id'), 'bulk FK catalog lists the self reference');
+      Check(Conn.Dialect.Introspector.ForeignKeyExists(Conn, C, 'b_id', B, 'id'), 'per-table FK catalog lists c.b_id');
+      Conn.Commit;
+      Conn.ExecuteDirect('INSERT INTO ' + A + ' (id) VALUES (1)');
+      Conn.ExecuteDirect('INSERT INTO ' + B + ' (id,a_id) VALUES (1,1)');
+      Conn.ExecuteDirect('INSERT INTO ' + C + ' (id,b_id) VALUES (1,1)');
+      Conn.Commit;
+      Failed := False;
+      try
+        Conn.ExecuteDirect('INSERT INTO ' + C + ' (id,b_id) VALUES (2,999)');
+        Conn.Commit;
+      except
+        on E: Exception do begin
+          Failed := IsFKViolation(E.Message);
+          if Conn.TransactionActive then Conn.Rollback;
+          WriteLn('Expected FK error: ', E.Message);
+        end;
+      end;
+      Check(Failed, 'database rejects an orphan value in the inline FK');
+      Failed := False;
+      try
+        Conn.ExecuteDirect('INSERT INTO ' + B + ' (id,a_id) VALUES (2,999)');
+        Conn.Commit;
+      except
+        on E: Exception do begin
+          Failed := IsFKViolation(E.Message);
+          if Conn.TransactionActive then Conn.Rollback;
+          WriteLn('Expected FK error: ', E.Message);
+        end;
+      end;
+      Check(Failed, 'database rejects an orphan value in the second inline FK');
+      Version := Schema.DatabaseVersion;
+      Schema.PrepareDB(True);
+      Check(Schema.SQL.Count = 0, 'second execution has no DDL');
+      Check(Schema.DatabaseVersion = Version, 'second execution adds no history');
+    except
+      on E: Exception do begin
+        WriteLn('Generated plan:', LineEnding, Schema.SQL.Text);
+        raise;
+      end;
+    end;
+  finally
+    Schema.Free;
+  end;
+end;
+
 var
   URL, VersionSQL: string;
-  Attempts: Integer;
+  Attempts, Waits: Integer;
   SQLDBAccess: ISQLDBConnectionAccess;
   Cfg: TDatabaseConfig;
 begin
@@ -333,17 +589,26 @@ begin
         if SameText(Conn.Dialect.Name, 'MySQL') then
           TConnectorAccess(SQLDBAccess.Connector).ConfigureMariaDB;
       end;
-      for Attempts := 1 to 60 do
+      Waits := StrToIntDef(GetEnvironmentVariable('DELTAMODEL_TEST_WAIT'), 30) * 2;
+      for Attempts := 1 to Waits do
       begin
         try Conn.Connect; Break;
-        except if Attempts = 60 then raise; Sleep(500); end;
+        except if Attempts = Waits then raise; Sleep(500); end;
       end;
       if SameText(Conn.Dialect.Name, 'SQLite') then
         VersionSQL := 'SELECT sqlite_version()'
+      else if SameText(Conn.Dialect.Name, 'MSSQL') then
+        VersionSQL := 'SELECT @@VERSION'
+      else if SameText(Conn.Dialect.Name, 'Oracle') then
+        VersionSQL := 'SELECT banner FROM v$version WHERE ROWNUM = 1'
       else if SameText(Conn.Dialect.Name, 'Firebird') then
         VersionSQL := 'SELECT rdb$get_context(''SYSTEM'',''ENGINE_VERSION'') FROM rdb$database'
       else
         VersionSQL := 'SELECT version()';
+      // DB-Library (FreeTDS dblib) opens sessions with ANSI_NULL_DFLT_ON off,
+      // so a column without NULL/NOT NULL becomes NOT NULL.
+      if SameText(Conn.Dialect.Name, 'MSSQL') then
+        Conn.ExecuteDirect('SET ANSI_NULL_DFLT_ON ON');
       WriteLn('SERVER ', VarToStr(Conn.ExecuteScalar(VersionSQL)));
       Conn.Commit;
       RunScenario('fresh');
@@ -354,6 +619,8 @@ begin
       RunScenario('indexed');
       RunScenario('orphan');
       RunScenario('inlinefail');
+      RunNodeScenario('chain');
+      RunNodeScenario('extarget');
       if SameText(Conn.Dialect.Name, 'MySQL') then
       begin
         // Same database, new session whose Rollback fails: the FK restore

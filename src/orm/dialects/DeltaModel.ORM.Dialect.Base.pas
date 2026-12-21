@@ -54,9 +54,12 @@ type
     function OnRestrictClause: string; virtual;
     function RequiresCommitAfterInfraDDL: Boolean; virtual;
     function MergeForeignKeysPerTable: Boolean; virtual;
+    function MergeForeignKeyClauses(const ATable: string; AClauses: TStrings): string; virtual;
+    function SupportsInlineForeignKeys: Boolean; virtual;
     function ForeignKeyChecksSQL(AEnabled: Boolean): string; virtual;
     function SanitizeIdentifier(const AName: string): string; virtual;
     function MigrationVersionColumnType: string; virtual;
+    function MigrationTimestampColumnType: string; virtual;
     function ColumnTypeDDL(AField: TDeltaField;
       const AServerInfo: TDeltaServerInfo): string; virtual;
     function PrimitiveColumnTypeDDL(AKind: TTypeKind;
@@ -339,6 +342,25 @@ begin
   Result := False;
 end;
 
+function TBaseDDLDialect.MergeForeignKeyClauses(const ATable: string;
+  AClauses: TStrings): string;
+var
+  I: Integer;
+begin
+  Result := 'ALTER TABLE ' + ATable + ' ADD ';
+  for I := 0 to AClauses.Count - 1 do
+  begin
+    if I > 0 then
+      Result := Result + ', ADD ';
+    Result := Result + AClauses[I];
+  end;
+end;
+
+function TBaseDDLDialect.SupportsInlineForeignKeys: Boolean;
+begin
+  Result := False;
+end;
+
 function TBaseDDLDialect.ForeignKeyChecksSQL(AEnabled: Boolean): string;
 begin
   Result := '';
@@ -352,6 +374,11 @@ end;
 function TBaseDDLDialect.SanitizeIdentifier(const AName: string): string;
 begin
   Result := AName;
+end;
+
+function TBaseDDLDialect.MigrationTimestampColumnType: string;
+begin
+  Result := 'TIMESTAMP';
 end;
 
 function TBaseDDLDialect.MigrationVersionColumnType: string;

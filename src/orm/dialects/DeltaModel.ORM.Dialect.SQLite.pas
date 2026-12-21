@@ -38,6 +38,8 @@ type
   protected
     function IndexNamesSQL(const ATable: string): string; override;
     function ForeignKeysSQL(const ATable: string): string; override;
+  public
+    function AllForeignKeysSQL: string; override;
   end;
 
   TSQLiteDialect = class(TBaseDialect)
@@ -156,6 +158,15 @@ begin
   Result := 'SELECT "from" AS source_column, "table" AS target_table, ' +
     '"to" AS target_column FROM pragma_foreign_key_list(' + QuotedStr(ATable) + ') ' +
     'WHERE id IN (SELECT id FROM pragma_foreign_key_list(' + QuotedStr(ATable) + ') GROUP BY id HAVING COUNT(*)=1)';
+end;
+
+function TSQLiteIntrospector.AllForeignKeysSQL: string;
+begin
+  Result := 'SELECT m.name AS source_table, f."from" AS source_column, f."table" AS target_table, ' +
+    'f."to" AS target_column, m.name || ''#'' || f.id AS constraint_name FROM sqlite_master m ' +
+    'JOIN pragma_foreign_key_list(m.name) f WHERE m.type=''table'' AND m.name NOT LIKE ' +
+    '''sqlite#_%'' ESCAPE ''#'' AND (SELECT COUNT(*) FROM pragma_foreign_key_list(m.name) f2 ' +
+    'WHERE f2.id=f.id)=1';
 end;
 
 { TSQLiteDialect }

@@ -31,6 +31,7 @@ type
     function PrimitiveColumnTypeDDL(AKind: TTypeKind;
       const AServerInfo: TDeltaServerInfo): string; override;
     function MergeForeignKeysPerTable: Boolean; override;
+    function SupportsInlineForeignKeys: Boolean; override;
     function ForeignKeyChecksSQL(AEnabled: Boolean): string; override;
   end;
 
@@ -128,6 +129,11 @@ begin
 end;
 
 function TMySQLDDLDialect.MergeForeignKeysPerTable: Boolean;
+begin
+  Result := True;
+end;
+
+function TMySQLDDLDialect.SupportsInlineForeignKeys: Boolean;
 begin
   Result := True;
 end;
