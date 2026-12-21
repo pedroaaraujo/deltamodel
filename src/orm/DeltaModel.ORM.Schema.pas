@@ -586,15 +586,25 @@ begin
       FDBTables.Clear;
       FConnection.GetTableNames(FDBTables);
     except
-      // Never hand the session back with FK validation off.
-      if FForeignKeyChecksOff then
+      on E: Exception do
       begin
-        FForeignKeyChecksOff := False;
-        FConnection.ExecuteDirect(DDL.ForeignKeyChecksSQL(True));
+        // Roll back first, then never hand the session back with FK
+        // validation off. A failed restore must not hide the original error.
+        if FConnection.TransactionActive then
+          FConnection.Rollback;
+        if FForeignKeyChecksOff then
+        begin
+          FForeignKeyChecksOff := False;
+          try
+            FConnection.ExecuteDirect(DDL.ForeignKeyChecksSQL(True));
+          except
+            on R: Exception do
+              raise Exception.Create(E.Message +
+                ' | additionally, restoring FOREIGN_KEY_CHECKS failed: ' + R.Message);
+          end;
+        end;
+        raise;
       end;
-      if FConnection.TransactionActive then
-        FConnection.Rollback;
-      raise;
     end;
   end;
 

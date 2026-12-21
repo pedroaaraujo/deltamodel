@@ -21,6 +21,16 @@ type
     property Id: TDFIntRequired read FId write FId;
     property Code: TDFIntNull read FCode write FCode;
   end;
+  TBadFK = class(TDeltaModel)
+  private
+    FId: TDFIntRequired;
+    FRef: TDFStringNull;
+  public
+    procedure AfterConstruction; override;
+  published
+    property Id: TDFIntRequired read FId write FId;
+    property Ref: TDFStringNull read FRef write FRef;
+  end;
   TChild = class(TDeltaModel)
   private
     FId: TDFIntRequired;
@@ -59,7 +69,18 @@ begin
   Id.DBOptions := [dboPrimaryKey];
   Code.FieldName := 'code';
   Code.DBOptions := [dboUnique];
-  if Scenario = 'cycle' then Code.ForeignKey.References(TChild, 'id', fkNone, fkNone);
+  if (Scenario = 'cycle') or (Scenario = 'inlinefail') then Code.ForeignKey.References(TChild, 'id', fkNone, fkNone);
+end;
+
+procedure TBadFK.AfterConstruction;
+begin
+  inherited;
+  TableName := 'dm_' + Scenario + '_bad';
+  Id.FieldName := 'id';
+  Id.DBOptions := [dboPrimaryKey];
+  Ref.FieldName := 'ref';
+  // Incompatible type: the server refuses this CREATE TABLE even with FK checks off.
+  Ref.ForeignKey.References(TChild, 'id', fkNone, fkNone);
 end;
 
 procedure TChild.AfterConstruction;
@@ -73,6 +94,21 @@ begin
   OtherId.FieldName := 'other_id';
   OtherId.ForeignKey.References(TParent, 'code');
   if Scenario = 'indexed' then ParentId.IsIndexed := True;
+end;
+
+function InlineFKInCreate(SQL: TStrings; const TableName: string): Boolean;
+var
+  Text, Stmt: string;
+  P: Integer;
+begin
+  Text := SQL.Text;
+  P := Pos('CREATE TABLE IF NOT EXISTS ' + TableName + ' ', Text);
+  if P = 0 then P := Pos('CREATE TABLE ' + TableName, Text);
+  if P = 0 then Exit(False);
+  Stmt := Copy(Text, P, MaxInt);
+  P := Pos(';', Stmt);
+  if P > 0 then Stmt := Copy(Stmt, 1, P);
+  Result := Pos('CONSTRAINT FK_', Stmt) > 0;
 end;
 
 procedure RunScenario(const Name: string);
@@ -96,6 +132,14 @@ begin
     Conn.ExecuteDirect('INSERT INTO ' + ParentName + ' (id) VALUES (7)');
     Conn.Commit;
   end;
+  if Name = 'inlinefail' then
+  begin
+    // Only the child exists, with an orphan row; the parent is new (inline FK).
+    Conn.ExecuteDirect('CREATE TABLE ' + ChildName + ' (id INTEGER NOT NULL PRIMARY KEY, parent_id INTEGER, other_id INTEGER)');
+    Conn.Commit;
+    Conn.ExecuteDirect('INSERT INTO ' + ChildName + ' (id,parent_id) VALUES (1,999)');
+    Conn.Commit;
+  end;
   if (Name = 'existing') or (Name = 'legacy') or (Name = 'orphan') then
   begin
     Conn.ExecuteDirect('CREATE TABLE ' + ParentName + ' (id INTEGER NOT NULL PRIMARY KEY, code INTEGER UNIQUE)');
@@ -111,6 +155,7 @@ begin
     try
       Schema.RegisterModel(TChild);
       Schema.RegisterModel(TParent);
+      if Name = 'inlinefail' then Schema.RegisterModel(TBadFK);
       if IsSQLite and ((Name = 'alter') or (Name = 'existing') or (Name = 'legacy') or (Name = 'orphan')) then
       begin
         Failed := False;
@@ -125,6 +170,17 @@ begin
             Check(RS.Next and (RS.AsInteger(0) = 7), 'planning failure preserved existing data');
           finally RS.Close; end;
         end;
+        Exit;
+      end;
+      if Name = 'inlinefail' then
+      begin
+        if IsSQLite then Exit;
+        Failed := False;
+        try Schema.PrepareDB(True);
+        except on E: Exception do begin Failed := True; WriteLn('Expected error: ', E.Message); end; end;
+        Check(Failed, 'a CREATE TABLE inside the FK-off window fails');
+        Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
+          'FK validation is on after a failure past an inline FK');
         Exit;
       end;
       if Name = 'orphan' then
@@ -158,8 +214,12 @@ begin
               'FK to a non-PK column stays in ALTER TABLE');
           // In 'cycle', parent.code targets child.id (the PK): inline.
           if Name = 'cycle' then
+          begin
             Check(Pos('ALTER TABLE ' + ParentName + ' ADD CONSTRAINT FK_', Plan) = 0,
-              'FK of a new table to a PK goes inside its CREATE TABLE');
+              'FK of a new table to a PK is not in ALTER TABLE');
+            Check(InlineFKInCreate(Schema.SQL, ParentName),
+              'CREATE TABLE of the parent contains CONSTRAINT FK_');
+          end;
           if Name = 'existing' then
             Check(Pos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan) =
               RPos('ALTER TABLE ' + ChildName + ' ADD CONSTRAINT', Plan),
@@ -171,6 +231,26 @@ begin
       if Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '' then
         Check(Integer(Conn.ExecuteScalar('SELECT @@foreign_key_checks')) = 1,
           'FK validation is on again after PrepareDB');
+      if Name = 'cycle' then
+      begin
+        if Conn.Dialect.DDL.ForeignKeyChecksSQL(True) <> '' then
+          Check(Int64(Conn.ExecuteScalar(
+            'SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS ' +
+            'WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ''' + ParentName + '''')) = 1,
+            'inline FK exists in the catalog');
+        Failed := False;
+        try
+          Conn.ExecuteDirect('INSERT INTO ' + ParentName + ' (id,code) VALUES (1,999)');
+          Conn.Commit;
+        except
+          on E: Exception do begin
+            Failed := Pos('FOREIGN KEY', UpperCase(E.Message)) > 0;
+            if Conn.TransactionActive then Conn.Rollback;
+            WriteLn('Expected FK error: ', E.Message);
+          end;
+        end;
+        Check(Failed, 'database rejects orphan inline FK value');
+      end;
       if Name <> 'cycle' then
       begin
         Conn.ExecuteDirect('INSERT INTO ' + ParentName + ' (id,code) VALUES (1,100)');
@@ -243,6 +323,7 @@ begin
       RunScenario('cycle');
       RunScenario('indexed');
       RunScenario('orphan');
+      RunScenario('inlinefail');
       WriteLn('RESULT: ', Checks, ' integration checks passed');
     finally Conn := nil; end;
   except
