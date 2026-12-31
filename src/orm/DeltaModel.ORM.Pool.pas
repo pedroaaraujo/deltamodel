@@ -623,7 +623,7 @@ begin
 
     if not AItem.Connection.Connected then
     begin
-      AItem.Connection.Connect;
+      RecreateConnection(AItem);
       Exit;
     end;
 
@@ -638,16 +638,13 @@ begin
       if AItem.Connection.TransactionActive then
         AItem.Connection.Commit;
     except
-      try
-        AItem.Connection.Disconnect;
-        AItem.Connection.Connect;
-      except
-        on E: Exception do
-          raise EDeltaPoolException.CreateFmt(
-            'Database connection dropped and failed to reconnect: %s', [E.Message]);
-      end;
+      // A broken connection may not be able to reopen itself; replace the object.
+      RecreateConnection(AItem);
     end;
   except
+    on E: Exception do
+      raise EDeltaPoolException.CreateFmt(
+        'Database connection dropped and failed to reconnect: %s', [E.Message]);
   end;
 end;
 
