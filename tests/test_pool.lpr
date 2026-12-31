@@ -8,7 +8,7 @@ uses
   {$ENDIF}
   Classes, SysUtils, syncobjs, sqlite3conn,
   DeltaModel, DeltaModel.ORM.Pool, DeltaModel.ORM.Interfaces,
-  DeltaModel.ORM.Types, DeltaModel.ORM.Dialects,
+  DeltaModel.ORM.Types, DeltaModel.ORM.Dialects, DeltaModel.ORM.Registry,
   DeltaModel.ORM.Driver.SQLDB, DatabaseURLParser;
 
 type
@@ -90,6 +90,24 @@ end;
 procedure LogTxCallback(const AConn: IDeltaConnection);
 begin
   AConn.ExecuteDirect('INSERT INTO test_log (thread_id, iteration, msg) VALUES (888, 2, ''em transacao'')');
+end;
+
+var
+  TrocaMotivo: string;
+  TrocaIdade: Int64;
+  BancoFora: Boolean;
+
+procedure AnotarTroca(const AReason: string; AAgeSeconds, AIdleSeconds: Int64);
+begin
+  TrocaMotivo := AReason;
+  TrocaIdade := AAgeSeconds;
+end;
+
+function FabricaQueFalha(const AConfig: TDeltaPoolConfig): IDeltaConnection;
+begin
+  if BancoFora then
+    raise Exception.Create('banco fora do ar');
+  Result := TDeltaORM.Connect(AConfig.DatabaseURL, AConfig.DriverName);
 end;
 
 procedure RunTests;
@@ -247,6 +265,58 @@ begin
     end;
     WriteLn(Format('OK! (Aquisicoes: %d, Devolucoes: %d, Criadas: %d, Pico Ativo: %d, Timeouts: %d)',
       [St.TotalAcquisitions, St.TotalReleases, St.ConnectionsCreated, St.PeakActiveConnections, St.TotalTimeouts]));
+  finally
+    Pool.Free;
+  end;
+
+  Write('Teste 9: Conexao com defeito e trocada e a troca e avisada... ');
+  Cfg.MinConnections := 1;
+  Cfg.MaxConnections := 1;
+  Cfg.ValidationQuery := 'SELECT * FROM tabela_que_nao_existe';
+  Pool := TDeltaConnectionPool.Create(Cfg, @FabricaQueFalha);
+  try
+    Pool.OnReplace := @AnotarTroca;
+    RawConn := Pool.AcquireRaw;
+    if (Pos('check failed', TrocaMotivo) <> 1) or (TrocaIdade < 0) or (not RawConn.Connected) then
+    begin
+      WriteLn('FALHOU: troca sem aviso (', TrocaMotivo, ')');
+      Halt(1);
+    end;
+    RawConn.Disconnect;
+    Pool.Release(RawConn);
+    RawConn := nil;
+    TrocaMotivo := '';
+    RawConn := Pool.AcquireRaw;
+    if (TrocaMotivo <> 'disconnected') or (not RawConn.Connected) then
+    begin
+      WriteLn('FALHOU: conexao fechada foi reaproveitada (', TrocaMotivo, ')');
+      Halt(1);
+    end;
+    Pool.Release(RawConn);
+    RawConn := nil;
+    WriteLn('OK!');
+
+    Write('Teste 10: Sem banco, o erro aparece em vez de entregar conexao quebrada... ');
+    BancoFora := True;
+    TimeoutCaught := False;
+    try
+      RawConn := Pool.AcquireRaw;
+    except
+      on E: EDeltaPoolException do
+        TimeoutCaught := Pos('banco fora do ar', E.Message) > 0;
+    end;
+    if (not TimeoutCaught) or (Pool.ActiveCount <> 0) then
+    begin
+      WriteLn('FALHOU: defeito engolido ou vaga presa');
+      Halt(1);
+    end;
+    BancoFora := False;
+    RawConn := Pool.AcquireRaw;
+    if not RawConn.Connected then
+      Halt(1);
+    Pool.Release(RawConn);
+    RawConn := nil;
+    WriteLn('OK!');
   finally
     Pool.Free;
   end;

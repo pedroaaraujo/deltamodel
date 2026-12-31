@@ -39,6 +39,8 @@ type
   TDeltaPoolAction = procedure(const AConn: IDeltaConnection) of object;
   TDeltaPoolStaticAction = procedure(const AConn: IDeltaConnection);
   TDeltaPoolConnectionFactory = function(const AConfig: TDeltaPoolConfig): IDeltaConnection;
+  { Called when a connection is replaced: reason, age and idle time in seconds. No SQL, URL or credentials. }
+  TDeltaPoolReplaceEvent = procedure(const AReason: string; AAgeSeconds, AIdleSeconds: Int64);
 
   TDeltaConnectionPool = class;
 
@@ -110,6 +112,7 @@ type
     FHousekeeper: TDeltaPoolHousekeeper;
     FTerminated: Boolean;
     FConnectionFactory: TDeltaPoolConnectionFactory;
+    FOnReplace: TDeltaPoolReplaceEvent;
 
     class var FDefaultPool: TDeltaConnectionPool;
     class var FDefaultPoolLock: TCriticalSection;
@@ -117,7 +120,7 @@ type
     function CreateUnderlyingConnection: IDeltaConnection;
     function FindIdleItem: TDeltaPoolItem;
     function CreateNewItem: TDeltaPoolItem;
-    procedure RecreateConnection(AItem: TDeltaPoolItem);
+    procedure RecreateConnection(AItem: TDeltaPoolItem; const AReason: string);
     procedure ValidateOrReconnect(AItem: TDeltaPoolItem);
     procedure SanitizeConnection(const AConn: IDeltaConnection);
     procedure Init(const AConfig: TDeltaPoolConfig;
@@ -158,6 +161,7 @@ type
 
     property Config: TDeltaPoolConfig read FConfig;
     property Terminated: Boolean read FTerminated;
+    property OnReplace: TDeltaPoolReplaceEvent read FOnReplace write FOnReplace;
 
     class function DefaultPool: TDeltaConnectionPool;
     class procedure SetDefaultPool(APool: TDeltaConnectionPool);
@@ -565,10 +569,12 @@ begin
   Inc(FStats.ConnectionsCreated);
 end;
 
-procedure TDeltaConnectionPool.RecreateConnection(AItem: TDeltaPoolItem);
+procedure TDeltaConnectionPool.RecreateConnection(AItem: TDeltaPoolItem; const AReason: string);
 var
   OldConn, NewConn: IDeltaConnection;
 begin
+  if Assigned(FOnReplace) then
+    FOnReplace(AReason, Round((Now - AItem.CreatedAt) * 86400), Round((Now - AItem.LastUsedAt) * 86400));
   NewConn := CreateUnderlyingConnection;
   try
     NewConn.Connect;
@@ -614,16 +620,17 @@ begin
       if LifeSec >= FConfig.MaxLifetimeSeconds then
       begin
         try
-          RecreateConnection(AItem);
+          RecreateConnection(AItem, 'lifetime');
+          Exit;
         except
+          // Could not renew: the current connection is still checked below.
         end;
-        Exit;
       end;
     end;
 
     if not AItem.Connection.Connected then
     begin
-      RecreateConnection(AItem);
+      RecreateConnection(AItem, 'disconnected');
       Exit;
     end;
 
@@ -639,7 +646,8 @@ begin
         AItem.Connection.Commit;
     except
       // A broken connection may not be able to reopen itself; replace the object.
-      RecreateConnection(AItem);
+      on E: Exception do
+        RecreateConnection(AItem, 'check failed: ' + E.ClassName);
     end;
   except
     on E: Exception do
@@ -700,7 +708,6 @@ begin
       if Assigned(Item) then
       begin
         Item.InUse := True;
-        Item.LastUsedAt := Now;
       end
       else if FItems.Count < FConfig.MaxConnections then
       begin
@@ -721,6 +728,7 @@ begin
 
         FLock.Enter;
         try
+          Item.LastUsedAt := Now;
           Inc(FStats.TotalAcquisitions);
           if ActiveCount > FStats.PeakActiveConnections then
             FStats.PeakActiveConnections := ActiveCount;
@@ -951,7 +959,7 @@ begin
         if (FConfig.MaxLifetimeSeconds > 0) and (LifeSec >= FConfig.MaxLifetimeSeconds) then
         begin
           if FItems.Count <= FConfig.MinConnections then
-            RecreateConnection(Item)
+            RecreateConnection(Item, 'lifetime')
           else
           begin
             FItems.Delete(I);
